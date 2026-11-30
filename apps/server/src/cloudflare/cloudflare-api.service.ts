@@ -172,6 +172,70 @@ export class CloudflareApiService {
     };
   }
 
+  /**
+   * Automatically resolves Cloudflare `zoneId` and `accountId` from a domain name
+   * (supports either root domain `example.com` or subdomain `panel.example.com`).
+   */
+  async discoverZoneAndAccount(params: {
+    apiToken: string;
+    domainOrHostname: string;
+  }): Promise<{ zoneId: string; zoneName: string; accountId: string }> {
+    const clean = params.domainOrHostname
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '')
+      .replace(/:\d+$/, '');
+
+    if (this.simulationMode) {
+      const parts = clean.split('.').filter(Boolean);
+      const zoneName = parts.length >= 2 ? parts.slice(-2).join('.') : clean;
+      return {
+        zoneId: 'sim-zone-auto-001',
+        zoneName,
+        accountId: 'sim-account-auto-001',
+      };
+    }
+
+    const parts = clean.split('.').filter(Boolean);
+    const candidates: string[] = [];
+    for (let i = 0; i <= parts.length - 2; i++) {
+      candidates.push(parts.slice(i).join('.'));
+    }
+    if (candidates.length === 0 && clean) {
+      candidates.push(clean);
+    }
+
+    for (const candidate of candidates) {
+      const zones = await this.cfRequest<
+        Array<{ id: string; name: string; account?: { id?: string } }>
+      >(`/zones?name=${encodeURIComponent(candidate)}&status=active`, params.apiToken, {
+        method: 'GET',
+      });
+      const match = zones.find((z) => z.name.toLowerCase() === candidate);
+      if (match?.id) {
+        let accountId = match.account?.id ?? '';
+        if (!accountId) {
+          const accounts = await this.cfRequest<Array<{ id: string }>>(
+            '/accounts?per_page=5',
+            params.apiToken,
+            { method: 'GET' },
+          );
+          accountId = accounts[0]?.id ?? '';
+        }
+        return {
+          zoneId: match.id,
+          zoneName: match.name.toLowerCase(),
+          accountId,
+        };
+      }
+    }
+
+    throw new Error(
+      `Could not find an active Cloudflare Zone matching "${clean}". Ensure the domain is active on Cloudflare and the API Token has Zone:Read + DNS:Edit + Cloudflare Tunnel:Edit permissions.`,
+    );
+  }
+
   async ensureNamedTunnel(params: {
     apiToken: string;
     accountId: string;
@@ -196,20 +260,30 @@ export class CloudflareApiService {
 
     let tunnelId = params.existingTunnelId ?? '';
     if (!tunnelId) {
-      const secret = randomBytes(32).toString('base64');
-      const created = await this.cfRequest<{ id: string }>(
-        `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel`,
+      const existingList = await this.cfRequest<Array<{ id: string; name: string; deleted_at?: string | null }>>(
+        `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel?name=${encodeURIComponent(params.tunnelName)}&is_deleted=false`,
         params.apiToken,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            name: params.tunnelName,
-            tunnel_secret: secret,
-            config_src: 'cloudflare',
-          }),
-        },
+        { method: 'GET' },
       );
-      tunnelId = created.id;
+      const found = existingList.find((t) => !t.deleted_at && t.name === params.tunnelName);
+      if (found?.id) {
+        tunnelId = found.id;
+      } else {
+        const secret = randomBytes(32).toString('base64');
+        const created = await this.cfRequest<{ id: string }>(
+          `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel`,
+          params.apiToken,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              name: params.tunnelName,
+              tunnel_secret: secret,
+              config_src: 'cloudflare',
+            }),
+          },
+        );
+        tunnelId = created.id;
+      }
     }
 
     const tokenStr = await this.cfRequest<string>(

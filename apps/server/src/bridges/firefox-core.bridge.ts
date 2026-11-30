@@ -252,11 +252,15 @@ export class FirefoxCoreBridge {
         .map((a) => ({ ...a }));
     }
 
-    const res = await this.requestJson<{ accounts: Array<Record<string, unknown>> }>(
-      '/v1/accounts',
-      { method: 'GET' },
-    );
-    return (res.accounts ?? []).map((item, idx) => this.mapCoreAccount(item, idx));
+    try {
+      const res = await this.requestJson<{ accounts: Array<Record<string, unknown>> }>(
+        '/v1/accounts',
+        { method: 'GET' },
+      );
+      return (res.accounts ?? []).map((item, idx) => this.mapCoreAccount(item, idx));
+    } catch {
+      return [];
+    }
   }
 
   async switchPoolAccount(poolId: string, toAccountId: string): Promise<{ durationMs: number }> {

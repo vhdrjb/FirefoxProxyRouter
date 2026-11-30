@@ -534,4 +534,47 @@ describe('Phase 4 — TASK-4.3 & TASK-4.4: Cloudflare Tunnel (cloudflared) Cloak
 
     await app.close();
   });
+
+  it('auto-discovers Cloudflare Zone ID & Account ID from domain alone and returns tunnelToken for CLI', async () => {
+    const dataDir = makeTempDir();
+    const { app, cfApi, bootInfo } = await createServer({ dataDir });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
+    });
+    const { token } = loginRes.json<{ token: string }>();
+
+    // Omit accountId and zoneId — only pass apiToken + rootDomain + panelHostname
+    const cfAutoRes = await app.inject({
+      method: 'PUT',
+      url: '/api/cloudflare/config',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        mode: 'tunnel',
+        rootDomain: 'auto-domain.com',
+        panelHostname: 'panel.auto-domain.com',
+        subHostname: 'sub.auto-domain.com',
+        apiToken: 'cf_api_auto_token_1234567890',
+      },
+    });
+    expect(cfAutoRes.statusCode).toBe(200);
+    const body = cfAutoRes.json<{
+      ok: boolean;
+      tunnelToken: string | null;
+      status: { accountId: string; zoneId: string; panelHostname: string };
+    }>();
+
+    expect(body.ok).toBe(true);
+    expect(body.tunnelToken).toBeTruthy();
+    expect(body.status.accountId).toBe('sim-account-auto-001');
+    expect(body.status.zoneId).toBe('sim-zone-auto-001');
+    expect(body.status.panelHostname).toBe('panel.auto-domain.com');
+
+    const dnsRecords = cfApi.getSimulatedDnsRecords();
+    expect(dnsRecords.some((r) => r.name === 'panel.auto-domain.com' && r.proxied)).toBe(true);
+
+    await app.close();
+  });
 });

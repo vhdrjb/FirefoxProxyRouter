@@ -275,20 +275,22 @@ export function CloudflareTab({
               />
             </div>
             <div>
-              <label className="block text-slate-300 mb-1">Account ID</label>
+              <label className="block text-slate-300 mb-1">Account ID (Auto-detected if blank)</label>
               <input
                 type="text"
                 value={accountId}
                 onChange={(e) => setAccountId(e.target.value)}
+                placeholder="Optional — auto-resolved from Zone"
                 className="w-full rounded-xl border border-white/12 bg-black/40 px-3 py-2 text-white font-mono-tabular"
               />
             </div>
             <div>
-              <label className="block text-slate-300 mb-1">Zone ID</label>
+              <label className="block text-slate-300 mb-1">Zone ID (Auto-detected if blank)</label>
               <input
                 type="text"
                 value={zoneId}
                 onChange={(e) => setZoneId(e.target.value)}
+                placeholder="Optional — auto-resolved from Domain"
                 className="w-full rounded-xl border border-white/12 bg-black/40 px-3 py-2 text-white font-mono-tabular"
               />
             </div>

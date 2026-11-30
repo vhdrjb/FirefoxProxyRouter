@@ -154,7 +154,11 @@ export async function registerMigrationAndCloudflareRoutes(
       .parse(req.body);
 
     const status = await cfTunnelSupervisor.configureAndSync(body);
-    return { ok: true, status };
+    return {
+      ok: true,
+      status,
+      tunnelToken: cfTunnelSupervisor.getDecryptedTunnelToken(),
+    };
   });
 
   app.post('/api/cloudflare/routes/sync', { preHandler: requireAdmin }, async () => {
