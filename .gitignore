@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build & compile outputs
+dist/
+build/
+out/
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+secret.key
+master.key
+local-api.token
+
+# Runtime SQLite & data directories
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+user-data/
+tmp/
+uploads/
+
+# Go build outputs
+packages/firefox-core/bin/
+packages/firefox-core/foxrouter-core
+packages/firefox-core/foxrouter-core.exe
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

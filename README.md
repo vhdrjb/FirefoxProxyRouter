@@ -1,0 +1,251 @@
+<div align="center">
+
+# 🦊 FirefoxProxyRouter (`FoxRouter Aurora`)
+
+**Turn multiple 50 GiB Mozilla Firefox VPN accounts into a zero-drop, high-speed Ubuntu VPS Proxy Router — powered by a 100% TUN-free Go Core, full `3x-ui` V2Ray multi-protocol engine, zero-reconfig `x-ui.db` SQLite migration, and Cloudflare Tunnel VPS IP cloaking.**
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-orange.svg)](./LICENSE)
+[![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20LTS-E95420?logo=ubuntu&logoColor=white)](./deploy/install.sh)
+[![Go](https://img.shields.io/badge/Go-1.24%20TUN--Free%20Core-00ADD8?logo=go&logoColor=white)](./packages/firefox-core)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8%20Strict-3178C6?logo=typescript&logoColor=white)](./apps/server)
+[![React](https://img.shields.io/badge/React%2019-Aurora%20Web%20Panel-61DAFB?logo=react&logoColor=black)](./apps/web)
+[![Cloudflare Tunnel](https://img.shields.io/badge/Stealth-Cloudflare%20Tunnel%20Ready-F38020?logo=cloudflare&logoColor=white)](#%EF%B8%8F-cloudflare-tunnel--vps-ip-cloaking)
+
+[Why FoxRouter?](#-why-firefoxproxyrouter) •
+[Architecture](#-system-architecture) •
+[1-Minute Ubuntu Install](#-1-minute-ubuntu-2204--2404-install) •
+[Zero-Reconfig `3x-ui` Migration](#-zero-reconfig-3x-ui-x-uidb-migration) •
+[Cloudflare Stealth](#%EF%B8%8F-cloudflare-tunnel--vps-ip-cloaking) •
+[Protocol Matrix](#-protocol--transport-matrix) •
+[Development](#-local-development--testing)
+
+</div>
+
+---
+
+## ✨ Why `FirefoxProxyRouter`?
+
+Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy sockets because TUN interfaces overwrite system routing tables. Meanwhile, individual Mozilla Firefox VPN accounts have a **50 GiB/month** bandwidth cap and Fastly relays only forward web-port traffic.
+
+**`FirefoxProxyRouter` solves every piece of this puzzle in one cohesive Ubuntu appliance:**
+
+- 🔒 **Zero-TUN Host Route Safety (`packages/firefox-core`)** — Custom static Go daemon (`CGO_ENABLED=0`, `cap_drop: ["ALL"]`, unprivileged `UID 10001`) with **100% of TUN, netlink, WFP, and OS-routing code stripped out**. Listens strictly on authenticated loopback SOCKS5/HTTP ports (`127.0.0.1:10810..10899`), mathematically guaranteeing your Ubuntu SSH, `cloudflared`, and incoming V2Ray sockets are never hijacked.
+- 🔄 **Zero-Drop Wise Account Switcher** — Chain `N` × 50 GiB Firefox accounts (`10 accounts = 500 GiB/mo`). Automatically hot-swaps upstream Fastly `UpdateToken` credentials at a configurable soft threshold (default **94% = 47.0 GiB**) in `<25 ms` **without dropping active TCP/UDP streams**.
+- 📦 **Drop-In `3x-ui` (`x-ui.db`) Zero-Reconfig Migration** — Upload an existing `/etc/x-ui/x-ui.db` (**v2.x** or **v3.x**) from another server. Preserves every inbound port, protocol, UUID/password, REALITY keypair, `subId`, custom subscription path, `expiryTime`, and byte-exact `up`/`down` traffic counter — **your existing users connect immediately without changing a single client config**.
+- 🛡️ **Cloudflare Tunnel (`cloudflared`) Public IP Cloaking** — Expose `WS`, `XHTTP` (SplitHTTP), `HTTPUpgrade`, and `gRPC` V2Ray inbounds through outbound QUIC Cloudflare Tunnels so your Ubuntu VPS has **zero open public proxy ports** and its origin IP is 100% hidden behind Cloudflare Anycast (`AS13335`).
+- 🧪 **Live Destination Connection Tester** — Built-in diagnostic probe inside the web panel to test any URL, domain, IP, or `host:port` through any Firefox SOCKS5 pool, inspecting SSRF bogon rules, Xray port routing, TLS 1.3 negotiation, exit IP/country, and hop-by-hop latency.
+- 🎨 **Aurora Real-Time Web Control Center** — React 19 + Tailwind CSS v4 + Framer Motion + Recharts glassmorphic dashboard with live animated packet-flow topology, drag-and-drop account chains, QR codes, and real-time SSE telemetry.
+
+---
+
+## 🏗️ System Architecture
+
+```text
+  ┌──────────────────────────────────────────────────────────────────────────────┐
+  │  Client Apps: v2rayNG · Shadowrocket · Streisand · Hiddify · Mihomo · WG     │
+  └──────────────────────────────────────┬───────────────────────────────────────┘
+                                         │
+          Outer TLS 1.3 :443 (Anycast)   │   or Direct REALITY / HY2 / AmneziaWG
+                                         ▼
+  ┌──────────────────────────────────────────────┐
+  │ Cloudflare Tunnel (`cloudflared` QUIC Edge)  │  ◄── 0 Open Public VPS Ports!
+  └──────────────────────┬───────────────────────┘
+                         │ 127.0.0.1:24080..24099 (Shared Container Loopback)
+                         ▼
+  ┌──────────────────────────────────────────────────────────────────────────────┐
+  │ Headless `3x-ui` + `Xray-core` Multi-Protocol Engine                         │
+  │  ├─ Rule #1: SSRF & Private/Loopback Bogon Guard (`geoip:private` ──► drop)  │
+  │  ├─ Rule #2: Mozilla Allowed TCP (80,443,8080,8443) & UDP ──► Firefox Pool   │
+  │  └─ Rule #3: Non-Web Ports ──► [Strict Block | Direct VPS | WARP / SOCKS5]   │
+  └──────────────────────────────────────┬───────────────────────────────────────┘
+                                         │ 127.0.0.1:10810..1081N (RFC 1929 SOCKS5)
+                                         ▼
+  ┌──────────────────────────────────────────────────────────────────────────────┐
+  │ Custom Go `foxrouter-core` (`packages/firefox-core` — Zero TUN, UID 10001)   │
+  │  ├─ uTLS Firefox 160 Fingerprint + DoH ECH + ClientHello DPI Fragmentation   │
+  │  ├─ Multi-Pool Country Pinning (e.g. :10810 Auto, :10811 DE, :10812 US)      │
+  │  └─ Wise-Switcher (`Waterfall` | `Earliest Reset` | `Balanced` @ 94% Quota)  │
+  └──────────────────────────────────────┬───────────────────────────────────────┘
+                                         │ Multiplexed HTTP/2 & HTTP/3 CONNECT
+                                         ▼
+  ┌──────────────────────────────────────────────────────────────────────────────┐
+  │ Mozilla Fastly Anycast Relays (30+ Countries: NL, DE, SE, CH, GB, US, SG...) │
+  └──────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 🚀 1-Minute Ubuntu 22.04 / 24.04 Install
+
+Requirements: Fresh or existing **Ubuntu 22.04 LTS** or **24.04 LTS** (`x86_64` / `arm64`) VPS.
+
+```bash
+git clone https://github.com/vhdrjb/FirefoxProxyRouter.git /opt/foxrouter
+cd /opt/foxrouter
+sudo bash deploy/install.sh
+```
+
+### What `install.sh` Configures Automatically
+1. **Kernel Network Tuning (`99-foxrouter-bbr.conf`)**: Enables **TCP BBR** + `fq` qdisc and expands UDP socket buffers (`rmem_max` / `wmem_max` = `32 MiB`) for high-throughput `cloudflared` QUIC, Hysteria2, and HTTP/3 sessions.
+2. **Cryptographic Vault Bootstrap**: Generates 256-bit random keys for `FOXROUTER_MASTER_KEY` (AES-256-GCM at-rest secret vault), `FOXROUTER_INTERNAL_TOKEN`, `FOXROUTER_SOCKS_PASSWORD`, and initial admin credentials.
+3. **UFW Stealth Firewall Profiles**:
+   - **`tunnel` *(Default — Maximum Stealth)***: Binds the web panel & inbounds strictly to `127.0.0.1`. Opens **only SSH** on UFW — zero open proxy/panel ports on the public internet.
+   - **`cdn_origin_lock`**: Restricts inbound TCP `:443` strictly to official Cloudflare `AS13335` IPv4/IPv6 CIDR blocks so IP scanners (`Censys` / `Shodan`) cannot discover your origin server.
+   - **`standard`**: Opens configured V2Ray ports for direct `REALITY` / `Hysteria2` / `WireGuard` protocols while keeping `foxrouter-core` (`:10810`, `:10820`) strictly on loopback.
+
+### `foxrouter` Server Management CLI
+
+```bash
+sudo foxrouter                        # Launch interactive Ubuntu operator TUI
+sudo foxrouter status                 # Container health, loopback sockets & API status
+sudo foxrouter logs                   # Tail unified service logs
+sudo foxrouter credentials            # Display initial admin URL & credentials
+sudo foxrouter reset-admin            # Rotate panel admin password
+sudo foxrouter tunnel-status          # Inspect Cloudflare QUIC edge tunnel state
+sudo foxrouter backup-db              # Snapshot SQLite DBs, certs & Firefox tokens
+sudo foxrouter import-xui-db ./x-ui.db # Stage an external 3x-ui DB for migration
+```
+
+---
+
+## 🔄 Wise Firefox Account Switching & Onboarding
+
+### Three Onboarding Methods
+| Method | Description |
+| :--- | :--- |
+| **Interactive FxA Login** | Sign in directly from the panel with real-time challenge handling for **Email OTP**, **2FA TOTP**, and **CAPTCHA** verification. |
+| **`.zip` Token Backup** | Drag-and-drop `.zip` account token archives (compatible with `arman-vpn-client` backups) with pre-import account preview and 1-click export. |
+| **Bulk `email:password` Queue** | Paste dozens of accounts at once — encrypted at rest with **AES-256-GCM** (`scrypt`-derived vault) and onboarded with rate-limit-safe backoff. |
+
+### Three Rotation Strategies
+- **Priority Waterfall *(Default)***: Routes through your top-priority account until it reaches **94%** (`47.0 GiB`), then hot-swaps to `#2 → #3 → #N` with drag-and-drop ordering.
+- **Earliest Monthly Reset First**: Prioritizes healthy accounts whose 30-day Mozilla billing reset timestamp is closest so expiring quota is never wasted.
+- **Balanced Load Slicing**: Rotates across healthy accounts in 1 GiB / 30-minute slices to distribute bandwidth evenly across your pool.
+- **Last-Standing 100% Override & Auto-Heal**: If every standby account is exhausted, the last healthy account automatically overrides the soft threshold up to 100% rather than blackholing users, and exhausted accounts auto-recover the moment their monthly reset arrives.
+
+---
+
+## 📦 Zero-Reconfig `3x-ui` (`x-ui.db`) Migration
+
+Moving from an existing `3x-ui` server? You **never** need to issue new links or subscriptions to your users:
+
+1. Download `/etc/x-ui/x-ui.db` from your old VPS (`v2.x` embedded JSON schema and `v3.x` normalized `client_records` / `client_inbounds` schemas are both auto-detected).
+2. Open **3x-ui DB Migration** in the FoxRouter Web Panel and upload `x-ui.db`.
+3. Inspect the **Pre-Flight Readiness Matrix**:
+   - Total inbounds, clients, preserved `up`/`down` traffic counters, `expiryTime`, and custom `subURI` / `subPath`.
+   - Missing TLS certificate path mapper (e.g. `/root/cert/...`) and port collision detector.
+   - Automatic Cloudflare Tunnel compatibility classification per inbound.
+4. Select **Smart Merge** or **1:1 Clean Mirror**, choose your target Firefox Pool, and click **Execute Zero-Reconfig Import** (an automatic rollback snapshot is created before applying).
+5. Switch your domain DNS or attach your Cloudflare Tunnel — every existing `v2rayNG`, `Shadowrocket`, `Streisand`, `Hiddify`, and `Clash Meta` user reconnects seamlessly.
+
+---
+
+## 🛡️ Cloudflare Tunnel & VPS IP Cloaking
+
+| Transport / Protocol | Cloudflare Tunnel (`cloudflared`) | Cloudflare CDN Proxy (Orange Cloud) | Direct VPS / DNS-Only |
+| :--- | :---: | :---: | :---: |
+| **`VLESS` / `VMess` / `Trojan` + WebSocket (`WS`)** | ✅ **Supported (0 Open Ports)** | ✅ Supported | ✅ Supported |
+| **`VLESS` + `XHTTP` (SplitHTTP)** | ✅ **Supported (0 Open Ports)** | ✅ Supported | ✅ Supported |
+| **`VLESS` / `VMess` / `Trojan` + `HTTPUpgrade`** | ✅ **Supported (0 Open Ports)** | ✅ Supported | ✅ Supported |
+| **`VLESS` / `VMess` / `Trojan` + `gRPC`** | ✅ **Supported (`http2Origin`)** | ✅ Supported | ✅ Supported |
+| **`VLESS` + `XTLS-Vision-REALITY`** | ⚠️ Direct Required (Custom TLS) | ⚠️ DNS-Only | ✅ **Supported** |
+| **`Hysteria2` / `TUIC v5` (QUIC UDP)** | ⚠️ Direct Required (Raw UDP) | ⚠️ DNS-Only / Spectrum | ✅ **Supported** |
+| **`WireGuard` / `AmneziaWG` / `Shadowsocks` / `MTProto`** | ⚠️ Direct Required | ⚠️ DNS-Only | ✅ **Supported** |
+
+When an inbound is exposed via **Cloudflare Tunnel**, FoxRouter automatically:
+- Binds the internal Xray inbound to `127.0.0.1` HTTP loopback and provisions the Cloudflare Tunnel ingress + proxied `CNAME` via the Cloudflare v4 API.
+- Rewrites all client share URIs, QR codes, Base64 subscriptions, and Clash/Mihomo YAML profiles to external `TLS :443` (`security=tls&sni=sub.yourdomain.com&alpn=h2,http/1.1&fp=firefox`).
+- Multiplies subscription links across your configured **Clean Cloudflare Anycast IPs** for maximum ISP resilience.
+
+---
+
+## 🧭 Non-Web Port Fallback Policy
+
+Mozilla's Fastly proxy relays strictly forward web ports (`TCP 80, 443, 8080, 8443` and `UDP 80, 443, 3478, 8080, 8443, 49152–65534`). For non-web traffic (e.g., SSH `:22`, SMTP, custom game TCP ports), choose your exact Xray routing behavior in one click:
+
+1. **Strict Privacy Block *(Default)***: Drops non-web ports via `block-blackhole` — guarantees **zero VPS IP leakage** under any circumstance.
+2. **Direct VPS Fallback**: Routes web ports through Firefox VPN (`50 GiB × N` free egress) and non-web ports directly via the VPS interface.
+3. **Cloudflare WARP / Custom SOCKS5 Fallback**: Routes non-web ports through a local `wireproxy` WARP endpoint (`127.0.0.1:40000`) or secondary SOCKS5 server so every port stays IP-masked.
+
+> **Built-in SSRF Protection:** Regardless of fallback mode, Rule `#1` in the Xray routing compiler and the Panel Connection Tester **unconditionally blocks** `geoip:private`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, and `fc00::/7` so neither V2Ray clients nor diagnostic probes can ever touch loopback control ports.
+
+---
+
+## 📂 Repository Structure
+
+```text
+FirefoxProxyRouter/
+├── apps/
+│   ├── server/                 # Fastify 5 TypeScript control plane, SQLite/Drizzle vault,
+│   │                           # Wise-Switcher, Xray compiler, x-ui.db parser & CF Tunnel API
+│   └── web/                    # React 19 + Tailwind v4 + Framer Motion + Recharts SPA
+├── packages/
+│   ├── firefox-core/           # Custom 100% TUN-free Go Firefox VPN multi-port SOCKS5 daemon
+│   └── shared/                 # Shared Zod schemas & TypeScript contracts (@foxrouter/shared)
+├── deploy/
+│   ├── Dockerfile.firefox-core # Static Go container (UID 10001, cap_drop: ALL, zero TUN)
+│   ├── Dockerfile.panel        # Node 22 Slim control plane + compiled SPA (UID 10002)
+│   ├── docker-compose.yml      # Hardened 4-service stack sharing isolated loopback
+│   ├── install.sh              # Ubuntu 22.04 / 24.04 installer (BBR, UFW stealth, secrets)
+│   └── foxrouter.sh            # `sudo foxrouter` management CLI & TUI
+└── .env.example                # Documented production environment configuration
+```
+
+---
+
+## 💻 Local Development & Testing
+
+### Prerequisites
+- **Node.js** `>= 22.0.0` & `npm`
+- **Go** `>= 1.24` *(optional if only hacking on the TypeScript server / React web panel; `packages/firefox-core/vendor` is vendored for offline builds)*
+
+### Build & Run Preview Mode Locally
+
+```bash
+# 1. Install dependencies & build shared contracts + server + web SPA
+npm ci
+npm run build
+
+# 2. Launch the unified panel & API with deterministic demo simulation enabled
+HOST=127.0.0.1 PORT=3000 \
+  FOXROUTER_ADMIN_USER=admin \
+  FOXROUTER_ADMIN_PASSWORD=foxrouter-demo \
+  FOXROUTER_CORE_SIMULATION=1 \
+  THREEXUI_SIMULATION=1 \
+  CLOUDFLARE_SIMULATION=1 \
+  FOXROUTER_DEMO_SEED=1 \
+  node apps/server/dist/index.js
+```
+
+Open `http://127.0.0.1:3000` and sign in with `admin` / `foxrouter-demo`.
+
+### Run the Automated Test Suites
+
+```bash
+# Typecheck all workspaces (@foxrouter/shared, @foxrouter/server, @foxrouter/web)
+npm run typecheck
+
+# Run Vitest unit & integration suites (Vault, Wise-Switcher, Xray Compiler,
+# x-ui.db v2/v3 Importer, Cloudflare Stealth, Connection Tester, Docker/UFW Hardening)
+npm test
+
+# Run all 14 Go package test suites & compile static TUN-free `dist/foxrouter-core`
+npm run test:firefox-core
+npm run build:firefox-core
+```
+
+---
+
+## 🤝 Contributing & Security
+
+- Please read [**CONTRIBUTING.md**](./CONTRIBUTING.md) before opening a pull request and follow our [**Code of Conduct**](./CODE_OF_CONDUCT.md).
+- Found a security, SSRF, or IP-leak vulnerability? Please follow [**SECURITY.md**](./SECURITY.md) for responsible disclosure.
+
+---
+
+## 📜 License & Acknowledgements
+
+Licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)** — see [**LICENSE**](./LICENSE) for full text.
+
+- **`packages/firefox-core`** is adapted from [`armanlife/arman-vpn-client`](https://github.com/armanlife/arman-vpn-client) (GPL-3.0), refactored into a headless, multi-listener, zero-TUN server daemon for Linux VPS routing safety.
+- Multi-protocol inbound orchestration & SQLite migration schemas are designed for seamless interoperability with [`MHSanaei/3x-ui`](https://github.com/MHSanaei/3x-ui) and [`XTLS/Xray-core`](https://github.com/XTLS/Xray-core).

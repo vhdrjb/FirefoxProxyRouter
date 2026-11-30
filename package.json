@@ -1,0 +1,53 @@
+{
+  "name": "firefox-proxy-router",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Ubuntu VPS Mozilla Firefox VPN Multi-Account Proxy Router with Zero-TUN Go Core, 3x-ui V2Ray Protocols, Zero-Reconfig x-ui.db Migration, Cloudflare Tunnel VPS IP Cloaking, and Aurora Web Control Panel",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vhdrjb/FirefoxProxyRouter.git"
+  },
+  "homepage": "https://github.com/vhdrjb/FirefoxProxyRouter#readme",
+  "bugs": {
+    "url": "https://github.com/vhdrjb/FirefoxProxyRouter/issues"
+  },
+  "keywords": [
+    "v2ray",
+    "xray",
+    "3x-ui",
+    "firefox-vpn",
+    "proxy-router",
+    "socks5",
+    "cloudflare-tunnel",
+    "vless",
+    "reality",
+    "ubuntu-vps",
+    "utls",
+    "ech"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/shared",
+    "apps/server",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@foxrouter/shared && npm run build --workspace=@foxrouter/server && npm run build --workspace=@foxrouter/web",
+    "build:firefox-core": "cd packages/firefox-core && CGO_ENABLED=0 PATH=\"$HOME/.local/bin:$PATH\" go build -mod=vendor -trimpath -ldflags='-s -w' -o ../../dist/foxrouter-core ./cmd/foxrouter-core",
+    "test:firefox-core": "cd packages/firefox-core && CGO_ENABLED=0 PATH=\"$HOME/.local/bin:$PATH\" go test -mod=vendor -count=1 ./...",
+    "typecheck": "npm run build --workspace=@foxrouter/shared && npm run typecheck --workspace=@foxrouter/server && npm run typecheck --workspace=@foxrouter/web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:server": "npm run build --workspace=@foxrouter/shared && npm run dev --workspace=@foxrouter/server",
+    "dev:web": "npm run build --workspace=@foxrouter/shared && npm run dev --workspace=@foxrouter/web"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  }
+}

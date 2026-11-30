@@ -1,0 +1,115 @@
+#Hardened Production Docker Compose Stack for FirefoxProxyRouter on Ubuntu 22.04 / 24.04 LTS
+#
+# Architecture & Host-Safety Invariants:
+#  1. `firefox-core` runs with `cap_drop: ["ALL"]`, `no-new-privileges:true`, and ZERO /dev/net/tun
+#     devices — mathematically guaranteeing host Ubuntu SSH & incoming V2Ray sockets are NEVER hijacked.
+#  2. `firefox-core`, `xui-engine`, `cloudflared`, and `foxrouter-panel` share the `foxrouter-loopback`
+#     network namespace (`network_mode: "service:foxrouter-panel"` or host loopback) so Xray connects
+#     directly to `127.0.0.1:10810..1081N` with zero external port exposure!
+
+name: firefox-proxy-router
+
+services:
+  foxrouter-panel:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.panel
+    image: foxrouter/panel:latest
+    container_name: foxrouter-panel
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      HOST: ${FOXROUTER_BIND_HOST:-127.0.0.1}
+      PORT: ${FOXROUTER_PANEL_PORT:-3000}
+      FOXROUTER_DATA_DIR: /var/lib/foxrouter-panel
+      FOXROUTER_MASTER_KEY: ${FOXROUTER_MASTER_KEY}
+      FOXROUTER_ADMIN_USER: ${FOXROUTER_ADMIN_USER:-admin}
+      FOXROUTER_ADMIN_PASSWORD: ${FOXROUTER_ADMIN_PASSWORD}
+      FOXROUTER_CORE_URL: http://127.0.0.1:10820
+      FOXROUTER_INTERNAL_TOKEN: ${FOXROUTER_INTERNAL_TOKEN}
+      FOXROUTER_SOCKS_PASSWORD: ${FOXROUTER_SOCKS_PASSWORD}
+      THREEXUI_API_URL: http://127.0.0.1:2053
+      THREEXUI_USERNAME: ${THREEXUI_USERNAME:-admin}
+      THREEXUI_PASSWORD: ${THREEXUI_PASSWORD}
+      FOXROUTER_PUBLIC_HOST: ${FOXROUTER_PUBLIC_HOST:-}
+    ports:
+      # Bound to 127.0.0.1 by default when cloaked behind Cloudflare Tunnel (`cloudflared`)
+      - "${FOXROUTER_BIND_HOST:-127.0.0.1}:${FOXROUTER_PANEL_PORT:-3000}:3000"
+    volumes:
+      - panel_data:/var/lib/foxrouter-panel
+
+  firefox-core:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.firefox-core
+    image: foxrouter/firefox-core:latest
+    container_name: foxrouter-firefox-core
+    restart: unless-stopped
+    # Shares loopback (127.0.0.1) with foxrouter-panel, xui-engine, and cloudflared — zero public ports!
+    network_mode: "service:foxrouter-panel"
+    depends_on:
+      - foxrouter-panel
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    environment:
+      FOXROUTER_INTERNAL_TOKEN: ${FOXROUTER_INTERNAL_TOKEN}
+      FOXROUTER_SOCKS_USER: foxrouter
+      FOXROUTER_SOCKS_PASSWORD: ${FOXROUTER_SOCKS_PASSWORD}
+    volumes:
+      - firefox_core_data:/var/lib/foxrouter/firefox-core
+    command:
+      - "-data-dir"
+      - "/var/lib/foxrouter/firefox-core"
+      - "-api-listen"
+      - "127.0.0.1:10820"
+      - "-default-socks-listen"
+      - "127.0.0.1:10810"
+
+  xui-engine:
+    image: ghcr.io/mhsanaei/3x-ui:latest
+    container_name: foxrouter-xui-engine
+    restart: unless-stopped
+    network_mode: "service:foxrouter-panel"
+    depends_on:
+      - foxrouter-panel
+      - firefox-core
+    environment:
+      XRAY_VMESS_AEAD_FORCED: "false"
+    volumes:
+      - xui_db:/etc/x-ui
+      - xui_certs:/root/cert
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: foxrouter-cloudflared
+    restart: unless-stopped
+    network_mode: "service:foxrouter-panel"
+    depends_on:
+      - foxrouter-panel
+    profiles:
+      - tunnel
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command:
+      - "tunnel"
+      - "--no-autoupdate"
+      - "--protocol"
+      - "quic"
+      - "run"
+      - "--token"
+      - "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+
+volumes:
+  panel_data:
+  firefox_core_data:
+  xui_db:
+  xui_certs:

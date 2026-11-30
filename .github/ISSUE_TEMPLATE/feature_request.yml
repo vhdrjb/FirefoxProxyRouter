@@ -1,0 +1,28 @@
+name: ✨ Feature Request
+description: Propose a new protocol integration, routing capability, or Web Panel enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What operator or censorship-circumvention challenge does this solve?
+      placeholder: "e.g. Support automated Clean Cloudflare IP latency scanning on a cron schedule..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working in the CLI, API, or Web Panel.
+    validations:
+      required: true
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Host Route & Stealth Impact
+      description: Does this affect loopback isolation, UFW rules, or VPS IP cloaking?
+      placeholder: "No public ports opened; runs over loopback..."
