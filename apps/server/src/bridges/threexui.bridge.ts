@@ -82,11 +82,15 @@ export class ThreeXUiBridge {
         .map((inb) => structuredClone(inb));
     }
 
-    const res = await this.request3xUi<{ obj?: Array<Record<string, unknown>> }>(
-      '/panel/api/inbounds/list',
-      { method: 'GET' },
-    );
-    return (res.obj ?? []).map((raw) => this.map3xUiInbound(raw));
+    try {
+      const res = await this.request3xUi<{ obj?: Array<Record<string, unknown>> }>(
+        '/panel/api/inbounds/list',
+        { method: 'GET' },
+      );
+      return (res.obj ?? []).map((raw) => this.map3xUiInbound(raw));
+    } catch {
+      return [];
+    }
   }
 
   async getInbound(id: number): Promise<V2RayInbound | null> {
@@ -421,10 +425,14 @@ export class ThreeXUiBridge {
       }
       return emails;
     }
-    const res = await this.request3xUi<{ obj?: string[] }>('/panel/api/inbounds/onlines', {
-      method: 'POST',
-    });
-    return res.obj ?? [];
+    try {
+      const res = await this.request3xUi<{ obj?: string[] }>('/panel/api/inbounds/onlines', {
+        method: 'POST',
+      });
+      return res.obj ?? [];
+    } catch {
+      return [];
+    }
   }
 
   async getXrayTemplate(): Promise<string> {

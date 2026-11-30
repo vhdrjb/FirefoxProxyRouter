@@ -121,6 +121,24 @@ export class CloudflareTunnelSupervisor {
   }
 
   /**
+   * Returns the decrypted standalone `cloudflared` tunnel token (`eyJh...`) if present,
+   * so Docker / CLI callers can start the external `cloudflared` container cleanly.
+   */
+  getDecryptedTunnelToken(): string | null {
+    const row = this.dbContext.db
+      .select()
+      .from(cloudflareSettings)
+      .where(eq(cloudflareSettings.id, 1))
+      .get();
+    if (!row?.encryptedTunnelToken) return null;
+    try {
+      return decryptSecret(row.encryptedTunnelToken, this.dbContext.masterKey);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Saves Cloudflare Stealth configuration, provisions/updates the named Cloudflare Tunnel +
    * DNS CNAMEs when API credentials are supplied, rebuilds all ingress routes (locking tunnel
    * V2Ray inbounds to `127.0.0.1`), and starts/restarts the `cloudflared` connector.
@@ -132,14 +150,7 @@ export class CloudflareTunnelSupervisor {
       .where(eq(cloudflareSettings.id, 1))
       .get();
 
-    const rootDomain = input.rootDomain.trim().toLowerCase();
-    const panelHostname =
-      input.panelHostname?.trim().toLowerCase() ||
-      (rootDomain ? `panel.${rootDomain}` : '');
-    const subHostname =
-      input.subHostname?.trim().toLowerCase() ||
-      (rootDomain ? `sub.${rootDomain}` : '');
-
+    let rootDomain = input.rootDomain.trim().toLowerCase();
     let encryptedApiToken = existing?.encryptedApiToken ?? null;
     if (input.apiToken && input.apiToken.trim().length > 0) {
       encryptedApiToken = encryptSecret(input.apiToken.trim(), this.dbContext.masterKey);
@@ -155,12 +166,32 @@ export class CloudflareTunnelSupervisor {
 
     let tunnelId = existing?.tunnelId ?? '';
     const tunnelName = input.tunnelName?.trim() || existing?.tunnelName || 'foxrouter-vps-tunnel';
-    const accountId = input.accountId?.trim() ?? existing?.accountId ?? '';
-    const zoneId = input.zoneId?.trim() ?? existing?.zoneId ?? '';
+    let accountId = input.accountId?.trim() || existing?.accountId || '';
+    let zoneId = input.zoneId?.trim() || existing?.zoneId || '';
 
     const rawApiToken = encryptedApiToken
       ? decryptSecret(encryptedApiToken, this.dbContext.masterKey)
       : '';
+
+    // Auto-discover Cloudflare Zone ID & Account ID from domain/hostname if omitted
+    const lookupHost =
+      rootDomain || input.panelHostname?.trim().toLowerCase() || existing?.rootDomain || '';
+    if (input.mode === 'tunnel' && rawApiToken && (!accountId || !zoneId) && lookupHost) {
+      const discovered = await this.cfApi.discoverZoneAndAccount({
+        apiToken: rawApiToken,
+        domainOrHostname: lookupHost,
+      });
+      if (!zoneId) zoneId = discovered.zoneId;
+      if (!accountId) accountId = discovered.accountId;
+      if (!rootDomain) rootDomain = discovered.zoneName;
+    }
+
+    const panelHostname =
+      input.panelHostname?.trim().toLowerCase() ||
+      (rootDomain ? `panel.${rootDomain}` : '');
+    const subHostname =
+      input.subHostname?.trim().toLowerCase() ||
+      (rootDomain ? `sub.${rootDomain}` : '');
 
     // Provision named tunnel automatically via Cloudflare API if API token + Account ID exist
     if (input.mode === 'tunnel' && rawApiToken && accountId) {

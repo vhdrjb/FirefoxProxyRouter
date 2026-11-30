@@ -5,13 +5,14 @@
 # Combines:
 #  - Custom TUN-Free Go Firefox Core (127.0.0.1:10810..1081N, uTLS + Wise-Switching)
 #  - Headless 3x-ui Multi-Protocol V2Ray Engine + Zero-Reconfig x-ui.db Importer
-#  - Cloudflare Tunnel (cloudflared) & AS13335 Origin-Lock VPS IP Cloaking
-#  - Animated React Web Control Panel + `foxrouter` Management CLI
+#  - Automatic Cloudflare Subdomain + Tunnel Provisioner & VPS IP Cloaking
+#  - Direct Public IP / Domain Mode (`standard`) + `foxrouter` Management CLI
 #
 # Supports:
-#  - Interactive Ubuntu Server TTY install
-#  - Non-interactive cloud-init (`FOXROUTER_NONINTERACTIVE=1`)
+#  - Interactive Ubuntu Server TTY install (Cloudflare Auto-Subdomain or Public IP)
+#  - Non-interactive CLI / cloud-init (`FOXROUTER_NONINTERACTIVE=1`)
 #  - Safe verification dry-run (`FOXROUTER_DRY_RUN=1 --output-dir <path>`)
+#  - Restricted-network resilient Docker install & Registry Mirror auto-fallback
 # ==============================================================================
 
 set -euo pipefail
@@ -24,6 +25,16 @@ SSH_PORT="${FOXROUTER_SSH_PORT:-22}"
 DRY_RUN="${FOXROUTER_DRY_RUN:-0}"
 NONINTERACTIVE="${FOXROUTER_NONINTERACTIVE:-0}"
 OUTPUT_DIR=""
+
+CF_API_TOKEN="${FOXROUTER_CF_API_TOKEN:-}"
+CF_ROOT_DOMAIN="${FOXROUTER_CF_DOMAIN:-}"
+CF_PANEL_SUBDOMAIN="${FOXROUTER_CF_PANEL_SUBDOMAIN:-panel}"
+CF_SUB_SUBDOMAIN="${FOXROUTER_CF_SUB_SUBDOMAIN:-sub}"
+CF_TUNNEL_NAME="${FOXROUTER_CF_TUNNEL_NAME:-foxrouter-$(hostname -s 2>/dev/null || echo vps)}"
+CF_TUNNEL_TOKEN="${FOXROUTER_CF_TUNNEL_TOKEN:-}"
+CF_ACCOUNT_ID="${FOXROUTER_CF_ACCOUNT_ID:-}"
+CF_ZONE_ID="${FOXROUTER_CF_ZONE_ID:-}"
+PUBLIC_HOST_OVERRIDE="${FOXROUTER_PUBLIC_HOST:-}"
 
 CLOUDFLARE_IPV4_CIDRS=(
   "173.245.48.0/20" "103.21.244.0/22" "103.22.200.0/22" "103.31.4.0/22"
@@ -42,9 +53,18 @@ usage() {
 Usage: sudo bash install.sh [options]
 
 Options:
-  --firewall-profile <tunnel|cdn_origin_lock|standard>  Firewall stealth profile (default: tunnel)
+  --firewall-profile <tunnel|cdn_origin_lock|standard>  Firewall & panel exposure profile (default: tunnel)
   --panel-port <port>                                   Local/public panel port (default: 3000)
   --ssh-port <port>                                     SSH port to preserve in UFW (default: 22)
+  --cf-api-token <token>                                Cloudflare API Token (Zone:Read, DNS:Edit, Tunnel:Edit)
+  --cf-domain <domain.com>                              Cloudflare root domain for automatic subdomain setup
+  --cf-panel-subdomain <sub|fqdn>                       Panel subdomain prefix or FQDN (default: panel -> panel.<domain>)
+  --cf-sub-subdomain <sub|fqdn>                         Subscription subdomain prefix or FQDN (default: sub -> sub.<domain>)
+  --cf-tunnel-name <name>                               Cloudflare named tunnel identifier
+  --cf-tunnel-token <eyJh...>                           Existing standalone cloudflared token (if not using --cf-api-token)
+  --cf-account-id <id>                                  Optional Cloudflare Account ID (auto-detected if omitted)
+  --cf-zone-id <id>                                     Optional Cloudflare Zone ID (auto-detected if omitted)
+  --public-host <ip-or-domain>                          Public IP or domain for direct access / client links
   --dry-run                                             Generate configs into --output-dir without root mutations
   --output-dir <dir>                                    Target directory for --dry-run output
   -h, --help                                            Show this help text
@@ -63,6 +83,42 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ssh-port)
       SSH_PORT="$2"
+      shift 2
+      ;;
+    --cf-api-token)
+      CF_API_TOKEN="$2"
+      shift 2
+      ;;
+    --cf-domain)
+      CF_ROOT_DOMAIN="$2"
+      shift 2
+      ;;
+    --cf-panel-subdomain)
+      CF_PANEL_SUBDOMAIN="$2"
+      shift 2
+      ;;
+    --cf-sub-subdomain)
+      CF_SUB_SUBDOMAIN="$2"
+      shift 2
+      ;;
+    --cf-tunnel-name)
+      CF_TUNNEL_NAME="$2"
+      shift 2
+      ;;
+    --cf-tunnel-token)
+      CF_TUNNEL_TOKEN="$2"
+      shift 2
+      ;;
+    --cf-account-id)
+      CF_ACCOUNT_ID="$2"
+      shift 2
+      ;;
+    --cf-zone-id)
+      CF_ZONE_ID="$2"
+      shift 2
+      ;;
+    --public-host)
+      PUBLIC_HOST_OVERRIDE="$2"
       shift 2
       ;;
     --dry-run)
@@ -91,6 +147,35 @@ gen_hex() {
     openssl rand -hex "$bytes"
   else
     head -c "$bytes" /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
+
+detect_public_ip() {
+  local ip=""
+  for url in "https://api.ipify.org" "https://ifconfig.me/ip" "https://icanhazip.com"; do
+    ip="$(curl -4 -fsSL --max-time 4 "$url" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "$ip"
+      return 0
+    fi
+  done
+  ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  echo "$ip"
+}
+
+normalize_fqdn() {
+  local sub="$1"
+  local root="$2"
+  sub="$(echo "$sub" | tr '[:upper:]' '[:lower:]' | sed -E 's|^https?://||; s|/.*$||; s/[[:space:]]+//g')"
+  root="$(echo "$root" | tr '[:upper:]' '[:lower:]' | sed -E 's|^https?://||; s|/.*$||; s/[[:space:]]+//g')"
+  if [[ -z "$sub" ]]; then
+    echo "$root"
+  elif [[ "$sub" == *"."* ]]; then
+    echo "$sub"
+  elif [[ -n "$root" ]]; then
+    echo "${sub}.${root}"
+  else
+    echo "$sub"
   fi
 }
 
@@ -129,7 +214,7 @@ render_env_file() {
   cat <<EOF
 FOXROUTER_BIND_HOST=${bind_host}
 FOXROUTER_PANEL_PORT=${PANEL_PORT}
-FOXROUTER_PUBLIC_HOST=
+FOXROUTER_PUBLIC_HOST=${PUBLIC_HOST_OVERRIDE}
 FOXROUTER_MASTER_KEY=${master_key}
 FOXROUTER_ADMIN_USER=admin
 FOXROUTER_ADMIN_PASSWORD=${admin_pass}
@@ -137,8 +222,19 @@ FOXROUTER_INTERNAL_TOKEN=${internal_token}
 FOXROUTER_SOCKS_PASSWORD=${socks_pass}
 THREEXUI_USERNAME=admin
 THREEXUI_PASSWORD=${xui_pass}
-CLOUDFLARE_TUNNEL_TOKEN=
+CLOUDFLARE_TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}
 EOF
+}
+
+update_env_var() {
+  local file="$1"
+  local key="$2"
+  local val="$3"
+  if grep -q "^${key}=" "$file"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+  else
+    echo "${key}=${val}" >> "$file"
+  fi
 }
 
 render_ufw_plan() {
@@ -163,8 +259,9 @@ render_ufw_plan() {
       done
       ;;
     standard)
-      echo "# Profile: Standard / Hybrid VPS Mode"
+      echo "# Profile: Standard / Direct Public IP or Domain VPS Mode"
       echo "ufw allow ${PANEL_PORT}/tcp comment 'FoxRouter Panel'"
+      echo "ufw allow 80/tcp comment 'HTTP / ACME'"
       echo "ufw allow 443/tcp comment 'V2Ray TLS/REALITY'"
       echo "ufw allow 443/udp comment 'QUIC / Hysteria2 / TUIC'"
       ;;
@@ -175,6 +272,62 @@ render_ufw_plan() {
   esac
 
   echo "ufw --force enable"
+}
+
+ensure_docker_installed() {
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    echo "[2/6] Docker Engine & Compose plugin already installed."
+    systemctl enable --now docker >/dev/null 2>&1 || true
+    return 0
+  fi
+
+  echo "[2/6] Installing Docker Engine & Compose plugin..."
+  if curl -fsSL --max-time 12 https://get.docker.com -o /tmp/get-docker.sh 2>/dev/null; then
+    if sh /tmp/get-docker.sh; then
+      rm -f /tmp/get-docker.sh
+      systemctl enable --now docker
+      return 0
+    fi
+  fi
+  rm -f /tmp/get-docker.sh
+
+  echo "  -> get.docker.com unreachable/403; falling back to Ubuntu APT docker.io + docker-compose-v2..."
+  apt-get update -y
+  if ! apt-get install -y docker.io docker-compose-v2; then
+    apt-get install -y docker.io
+    mkdir -p /usr/local/lib/docker/cli-plugins
+    local arch
+    arch="$(uname -m)"
+    curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${arch}" \
+      -o /usr/local/lib/docker/cli-plugins/docker-compose
+    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+  fi
+  systemctl enable --now docker
+}
+
+ensure_docker_registry_reachability() {
+  # Test if direct Docker Hub metadata works; if blocked (e.g. HTTP 403), configure fallback mirrors automatically
+  local code
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 https://registry-1.docker.io/v2/ || echo 000)"
+  if [[ "$code" == "403" || "$code" == "000" ]]; then
+    echo "  -> Detected Docker Hub restriction (HTTP ${code}); configuring resilient registry mirrors..."
+    mkdir -p /etc/docker
+    if [[ ! -f /etc/docker/daemon.json ]] || ! grep -q "registry-mirrors" /etc/docker/daemon.json; then
+      cat <<'EOF' > /etc/docker/daemon.json
+{
+  "registry-mirrors": [
+    "https://docker.arvancloud.ir",
+    "https://focker.ir",
+    "https://dockerhub.timeweb.cloud",
+    "https://docker.m.daocloud.io"
+  ]
+}
+EOF
+      systemctl restart docker
+    fi
+    return 1
+  fi
+  return 0
 }
 
 if [[ "$DRY_RUN" == "1" ]]; then
@@ -208,38 +361,80 @@ if [[ -f /etc/os-release ]]; then
   fi
 fi
 
+# Auto-promote to tunnel profile if Cloudflare flags were supplied on CLI
+if [[ -n "$CF_API_TOKEN" || -n "$CF_TUNNEL_TOKEN" ]]; then
+  if [[ "$FIREWALL_PROFILE" != "standard" && "$FIREWALL_PROFILE" != "cdn_origin_lock" ]]; then
+    FIREWALL_PROFILE="tunnel"
+  fi
+fi
+
 if [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
-  echo "=================================================================="
+  echo "========================================================================"
   echo "  ${APP_NAME} — Ubuntu VPS Stealth Proxy & Wise-Switch Installer"
-  echo "=================================================================="
-  echo "Select Firewall Stealth Profile:"
-  echo "  1) Cloudflare Tunnel Dark Mode (Recommended — ZERO open public ports)"
-  echo "  2) Cloudflare CDN Origin-Lock  (:443 locked to Cloudflare AS13335 IPs)"
-  echo "  3) Standard / Hybrid VPS Mode  (Direct REALITY / UDP + Panel port)"
-  read -r -p "Choice [1-3, default=1]: " choice
+  echo "========================================================================"
+  echo "How would you like to open & expose your Web Control Panel?"
+  echo "  1) Automatic Cloudflare Subdomain + Tunnel (HTTPS domain, ZERO open VPS ports)"
+  echo "  2) Direct Public IP / Custom Domain Mode   (Open http://<IP-or-Domain>:${PANEL_PORT})"
+  echo "  3) Cloudflare CDN Origin-Lock              (:443 locked to Cloudflare AS13335 IPs)"
+  echo "  4) Localhost Only (127.0.0.1:${PANEL_PORT} — configure Tunnel later via CLI/SSH)"
+  read -r -p "Choice [1-4, default=1]: " choice
   case "${choice:-1}" in
-    2) FIREWALL_PROFILE="cdn_origin_lock" ;;
-    3) FIREWALL_PROFILE="standard" ;;
-    *) FIREWALL_PROFILE="tunnel" ;;
+    1)
+      FIREWALL_PROFILE="tunnel"
+      echo ""
+      echo "--- Automatic Cloudflare Subdomain & Tunnel Setup ---"
+      echo "  Required Cloudflare API Token Permissions:"
+      echo "    - Account -> Cloudflare Tunnel -> Edit"
+      echo "    - Zone    -> Zone              -> Read"
+      echo "    - Zone    -> DNS               -> Edit"
+      echo "  (Leave API Token blank if you prefer to paste an existing eyJh... Tunnel Token)"
+      if [[ -z "$CF_API_TOKEN" ]]; then
+        read -r -p "Cloudflare API Token: " CF_API_TOKEN
+      fi
+      if [[ -n "$CF_API_TOKEN" ]]; then
+        if [[ -z "$CF_ROOT_DOMAIN" ]]; then
+          read -r -p "Your Cloudflare Root Domain (e.g. example.com): " CF_ROOT_DOMAIN
+        fi
+        read -r -p "Panel Subdomain prefix or FQDN [default: ${CF_PANEL_SUBDOMAIN}]: " input_panel_sub
+        CF_PANEL_SUBDOMAIN="${input_panel_sub:-$CF_PANEL_SUBDOMAIN}"
+        read -r -p "Subscription Subdomain prefix or FQDN [default: ${CF_SUB_SUBDOMAIN}]: " input_sub_sub
+        CF_SUB_SUBDOMAIN="${input_sub_sub:-$CF_SUB_SUBDOMAIN}"
+      else
+        read -r -p "Existing cloudflared Tunnel Token (eyJh..., or Enter to skip): " CF_TUNNEL_TOKEN
+      fi
+      ;;
+    2)
+      FIREWALL_PROFILE="standard"
+      read -r -p "Panel Port to open on public IP/domain [default: ${PANEL_PORT}]: " input_port
+      PANEL_PORT="${input_port:-$PANEL_PORT}"
+      read -r -p "Public Domain or IP (leave blank to auto-detect VPS public IP): " input_host
+      if [[ -n "${input_host:-}" ]]; then
+        PUBLIC_HOST_OVERRIDE="$input_host"
+      fi
+      ;;
+    3)
+      FIREWALL_PROFILE="cdn_origin_lock"
+      ;;
+    *)
+      FIREWALL_PROFILE="tunnel"
+      ;;
   esac
 fi
 
 echo "[1/6] Installing system prerequisites & UFW..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release ufw openssl git
+apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release ufw openssl git python3
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "[2/6] Installing official Docker Engine & Compose plugin..."
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-else
-  echo "[2/6] Docker Engine already installed."
-fi
+ensure_docker_installed
 
 echo "[3/6] Applying Linux TCP BBR & QUIC UDP socket sysctl tuning..."
 render_sysctl_bbr_conf > /etc/sysctl.d/99-foxrouter-bbr.conf
 sysctl --system >/dev/null 2>&1 || true
+
+if [[ "$FIREWALL_PROFILE" == "standard" && -z "$PUBLIC_HOST_OVERRIDE" ]]; then
+  PUBLIC_HOST_OVERRIDE="$(detect_public_ip)"
+fi
 
 echo "[4/6] Preparing ${INSTALL_DIR} & cryptographic vault secrets..."
 mkdir -p "$INSTALL_DIR"
@@ -253,6 +448,19 @@ fi
 if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
   render_env_file > "${INSTALL_DIR}/.env"
   chmod 600 "${INSTALL_DIR}/.env"
+else
+  if [[ "$FIREWALL_PROFILE" == "standard" ]]; then
+    update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "0.0.0.0"
+  else
+    update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "127.0.0.1"
+  fi
+  update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_PANEL_PORT" "$PANEL_PORT"
+  if [[ -n "$PUBLIC_HOST_OVERRIDE" ]]; then
+    update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_PUBLIC_HOST" "$PUBLIC_HOST_OVERRIDE"
+  fi
+  if [[ -n "$CF_TUNNEL_TOKEN" ]]; then
+    update_env_var "${INSTALL_DIR}/.env" "CLOUDFLARE_TUNNEL_TOKEN" "$CF_TUNNEL_TOKEN"
+  fi
 fi
 
 echo "[5/6] Configuring UFW firewall (${FIREWALL_PROFILE}) & installing 'foxrouter' CLI..."
@@ -266,23 +474,71 @@ ln -sf "${INSTALL_DIR}/deploy/foxrouter.sh" /usr/local/bin/foxrouter
 
 echo "[6/6] Building & launching hardened Docker Compose stack..."
 cd "$INSTALL_DIR"
-docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
+if ensure_docker_registry_reachability; then
+  docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --force-recreate
+else
+  docker pull node:22-bookworm-slim
+  docker pull golang:1.26-alpine
+  docker pull alpine:3.21
+  docker pull cloudflare/cloudflared:latest || true
+  COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 \
+    docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --force-recreate
+fi
+
+echo "  -> Waiting for FoxRouter Control Panel API to become healthy..."
+for _ in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:${PANEL_PORT}/api/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+PROVISIONED_PANEL_URL=""
+if [[ -n "$CF_API_TOKEN" && -n "$CF_ROOT_DOMAIN" ]]; then
+  PANEL_FQDN="$(normalize_fqdn "$CF_PANEL_SUBDOMAIN" "$CF_ROOT_DOMAIN")"
+  SUB_FQDN="$(normalize_fqdn "$CF_SUB_SUBDOMAIN" "$CF_ROOT_DOMAIN")"
+  echo "  -> Provisioning Cloudflare Tunnel & proxied DNS CNAME (${PANEL_FQDN})..."
+  if foxrouter cloudflare-auto \
+      --api-token "$CF_API_TOKEN" \
+      --domain "$CF_ROOT_DOMAIN" \
+      --panel-hostname "$PANEL_FQDN" \
+      --sub-hostname "$SUB_FQDN" \
+      --tunnel-name "$CF_TUNNEL_NAME" \
+      ${CF_ACCOUNT_ID:+--account-id "$CF_ACCOUNT_ID"} \
+      ${CF_ZONE_ID:+--zone-id "$CF_ZONE_ID"}; then
+    PROVISIONED_PANEL_URL="https://${PANEL_FQDN}"
+  else
+    echo "  Warning: Automatic Cloudflare provisioning encountered an error." >&2
+    echo "  You can re-run anytime with: sudo foxrouter cloudflare-auto" >&2
+  fi
+elif [[ -n "$CF_TUNNEL_TOKEN" ]]; then
+  foxrouter tunnel-setup "$CF_TUNNEL_TOKEN" || true
+fi
 
 # shellcheck disable=SC1091
 source "${INSTALL_DIR}/.env"
+
+DETECTED_IP="${FOXROUTER_PUBLIC_HOST:-$(detect_public_ip)}"
 
 echo ""
 echo "======================================================================"
 echo "  FirefoxProxyRouter Installed Successfully! (100% TUN-Free Loopback)"
 echo "======================================================================"
-echo "  Panel Bind Address : http://${FOXROUTER_BIND_HOST}:${FOXROUTER_PANEL_PORT}"
+if [[ -n "$PROVISIONED_PANEL_URL" ]]; then
+  echo "  Public Panel URL   : ${PROVISIONED_PANEL_URL}"
+elif [[ "$FIREWALL_PROFILE" == "standard" && -n "$DETECTED_IP" ]]; then
+  echo "  Public Panel URL   : http://${DETECTED_IP}:${FOXROUTER_PANEL_PORT}"
+fi
+echo "  Local Bind Address : http://${FOXROUTER_BIND_HOST}:${FOXROUTER_PANEL_PORT}"
 echo "  Admin Username     : ${FOXROUTER_ADMIN_USER}"
 echo "  Initial Password   : ${FOXROUTER_ADMIN_PASSWORD}"
 echo "  Firewall Profile   : ${FIREWALL_PROFILE}"
 echo "  Management CLI     : sudo foxrouter"
 echo "======================================================================"
-if [[ "$FIREWALL_PROFILE" == "tunnel" ]]; then
-  echo "  Tip: Run 'ssh -L 3000:127.0.0.1:${FOXROUTER_PANEL_PORT} root@<vps-ip>'"
-  echo "  for initial login, then enable Cloudflare Tunnel inside the Web GUI!"
+if [[ -z "$PROVISIONED_PANEL_URL" && "$FIREWALL_PROFILE" == "tunnel" ]]; then
+  echo "  To expose the panel on your Cloudflare subdomain automatically:"
+  echo "    sudo foxrouter cloudflare-auto"
+  echo "  Or expose directly on your VPS Public IP / Domain:"
+  echo "    sudo foxrouter expose-public"
   echo "======================================================================"
 fi

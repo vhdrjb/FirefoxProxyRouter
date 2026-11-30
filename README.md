@@ -95,25 +95,44 @@ cd /opt/foxrouter
 sudo bash deploy/install.sh
 ```
 
+**Non-interactive CLI install with automatic Cloudflare Subdomain + Tunnel creation:**
+
+```bash
+sudo bash deploy/install.sh \
+  --cf-api-token "<CLOUDFLARE_API_TOKEN>" \
+  --cf-domain "yourdomain.com" \
+  --cf-panel-subdomain "panel" \
+  --cf-sub-subdomain "sub"
+```
+
+**Or expose the Panel directly on your VPS Public IP / Domain (`0.0.0.0:3000`):**
+
+```bash
+sudo bash deploy/install.sh --firewall-profile standard --panel-port 3000
+```
+
 ### What `install.sh` Configures Automatically
 1. **Kernel Network Tuning (`99-foxrouter-bbr.conf`)**: Enables **TCP BBR** + `fq` qdisc and expands UDP socket buffers (`rmem_max` / `wmem_max` = `32 MiB`) for high-throughput `cloudflared` QUIC, Hysteria2, and HTTP/3 sessions.
 2. **Cryptographic Vault Bootstrap**: Generates 256-bit random keys for `FOXROUTER_MASTER_KEY` (AES-256-GCM at-rest secret vault), `FOXROUTER_INTERNAL_TOKEN`, `FOXROUTER_SOCKS_PASSWORD`, and initial admin credentials.
-3. **UFW Stealth Firewall Profiles**:
+3. **Automatic Cloudflare Subdomain & Tunnel Provisioning**: When given a Cloudflare API Token (`Zone:Read`, `DNS:Edit`, `Cloudflare Tunnel:Edit`) and your domain, automatically discovers your `Zone ID` & `Account ID`, creates/reuses a named Cloudflare Tunnel, creates proxied `CNAME` records (`panel.<domain>`, `sub.<domain>`), and launches `cloudflared`.
+4. **Restricted-Network Auto-Fallback**: Automatically falls back to Ubuntu APT `docker.io` + `docker-compose-v2` and Docker Hub registry mirrors if `get.docker.com` or `registry-1.docker.io` return `403 Forbidden`.
+5. **UFW Stealth Firewall Profiles**:
    - **`tunnel` *(Default — Maximum Stealth)***: Binds the web panel & inbounds strictly to `127.0.0.1`. Opens **only SSH** on UFW — zero open proxy/panel ports on the public internet.
    - **`cdn_origin_lock`**: Restricts inbound TCP `:443` strictly to official Cloudflare `AS13335` IPv4/IPv6 CIDR blocks so IP scanners (`Censys` / `Shodan`) cannot discover your origin server.
-   - **`standard`**: Opens configured V2Ray ports for direct `REALITY` / `Hysteria2` / `WireGuard` protocols while keeping `foxrouter-core` (`:10810`, `:10820`) strictly on loopback.
+   - **`standard`**: Binds the panel to `0.0.0.0:<port>` and opens the panel & V2Ray ports for direct Public IP / Domain access while keeping `foxrouter-core` (`:10810`, `:10820`) strictly on loopback.
 
 ### `foxrouter` Server Management CLI
 
 ```bash
 sudo foxrouter                        # Launch interactive Ubuntu operator TUI
 sudo foxrouter status                 # Container health, loopback sockets & API status
+sudo foxrouter credentials            # Display public/Cloudflare/local panel URLs & credentials
+sudo foxrouter cloudflare-auto        # Auto-create Cloudflare subdomain + Tunnel & connect panel
+sudo foxrouter expose-public          # Open panel on VPS Public IP / Domain (0.0.0.0)
+sudo foxrouter expose-local           # Lock panel back to 127.0.0.1 stealth mode
 sudo foxrouter logs                   # Tail unified service logs
-sudo foxrouter credentials            # Display initial admin URL & credentials
-sudo foxrouter reset-admin            # Rotate panel admin password
-sudo foxrouter tunnel-status          # Inspect Cloudflare QUIC edge tunnel state
-sudo foxrouter backup-db              # Snapshot SQLite DBs, certs & Firefox tokens
-sudo foxrouter import-xui-db ./x-ui.db # Stage an external 3x-ui DB for migration
+sudo foxrouter reset-password         # Rotate panel admin password
+sudo foxrouter backup                 # Snapshot SQLite DBs, certs & Firefox tokens
 ```
 
 ---

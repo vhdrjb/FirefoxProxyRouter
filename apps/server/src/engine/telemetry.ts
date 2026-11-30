@@ -61,9 +61,9 @@ export class TelemetryCollector extends EventEmitter {
 
   start(intervalMs = 2000): void {
     if (this.timer) return;
-    void this.sampleOnce();
+    void this.sampleOnce().catch(() => {});
     this.timer = setInterval(() => {
-      void this.sampleOnce();
+      void this.sampleOnce().catch(() => {});
     }, intervalMs);
     this.timer.unref();
   }

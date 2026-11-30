@@ -105,8 +105,30 @@ describe('Phase 6 — Hardened Docker Packaging, Ubuntu Installer & CLI Verifica
     expect(cdnUfw).toContain('from 173.245.48.0/20 to any port 443');
     expect(cdnUfw).toContain('from 2606:4700::/32 to any port 443');
 
-    // 3. Verify foxrouter CLI --help output
+    // 3. Standard Direct Public IP/Domain Mode dry-run -> binds 0.0.0.0 & opens panel port
+    const stdOut = makeTempDir();
+    execFileSync('bash', [
+      installScript,
+      '--dry-run',
+      '--firewall-profile',
+      'standard',
+      '--panel-port',
+      '8443',
+      '--public-host',
+      'panel.example.com',
+      '--output-dir',
+      stdOut,
+    ]);
+    const stdEnv = fs.readFileSync(path.join(stdOut, '.env'), 'utf8');
+    expect(stdEnv).toContain('FOXROUTER_BIND_HOST=0.0.0.0');
+    expect(stdEnv).toContain('FOXROUTER_PUBLIC_HOST=panel.example.com');
+    const stdUfw = fs.readFileSync(path.join(stdOut, 'ufw-apply.sh'), 'utf8');
+    expect(stdUfw).toContain("ufw allow 8443/tcp comment 'FoxRouter Panel'");
+
+    // 4. Verify foxrouter CLI --help output includes cloudflare-auto & expose-public
     const helpOut = execFileSync('bash', [cliScript, '--help'], { encoding: 'utf8' });
+    expect(helpOut).toContain('cloudflare-auto');
+    expect(helpOut).toContain('expose-public');
     expect(helpOut).toContain('tunnel-setup');
     expect(helpOut).toContain('firewall-mode');
     expect(helpOut).toContain('backup');

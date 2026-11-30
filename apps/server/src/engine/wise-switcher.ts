@@ -245,7 +245,7 @@ export class WiseSwitcherSupervisor extends EventEmitter {
   start(intervalMs = 3000): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.reconcileAllPools();
+      void this.reconcileAllPools().catch(() => {});
     }, intervalMs);
     this.timer.unref();
   }
