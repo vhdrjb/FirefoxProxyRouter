@@ -79,6 +79,16 @@ Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy
 
 Requirements: Fresh or existing **Ubuntu 22.04 LTS** or **24.04 LTS** (`x86_64` / `arm64`) VPS.
 
+**One-command install** (requires `curl` and `tar`; no Git checkout needed):
+
+```bash
+sudo bash -c 'set -e; f=$(mktemp); trap '\''rm -f -- "$f"'\'' EXIT; curl -fsSL https://raw.githubusercontent.com/vhdrjb/FirefoxProxyRouter/main/install.sh -o "$f"; bash "$f"'
+```
+
+The command runs code from `main` as root. To review it first or install from a specific revision, use the manual checkout below. The default install directory is `/opt/foxrouter`. If SSH uses a non-default port, use the manual install and pass `--ssh-port <port>` so UFW preserves access.
+
+**Manual install:**
+
 ```bash
 git clone https://github.com/vhdrjb/FirefoxProxyRouter.git /opt/foxrouter
 cd /opt/foxrouter
