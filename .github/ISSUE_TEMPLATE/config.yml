@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🛡️ Report a Private Security / IP-Leak Vulnerability
+    url: https://github.com/vhdrjb/FirefoxProxyRouter/security/advisories/new
+    about: Please disclose SSRF, auth, or VPS IP-leak vulnerabilities privately via Security Advisories.

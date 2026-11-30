@@ -1,0 +1,50 @@
+name: 🐛 Bug Report
+description: Report a bug in FoxRouter core, 3x-ui migration, Cloudflare Tunnel stealth, or the Web Panel
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report an issue! **Never paste real Firefox tokens, Cloudflare API keys, private keys, or your unmasked VPS origin IP.**
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - "packages/firefox-core (Go SOCKS5 / FxA / Fastly)"
+        - "Wise Account Switcher & Quota Rotation"
+        - "3x-ui V2Ray Inbounds & Xray Routing"
+        - "x-ui.db Zero-Reconfig Migration Wizard"
+        - "Cloudflare Tunnel / CDN Stealth"
+        - "Web Panel UI & Connection Tester"
+        - "Ubuntu Installer (install.sh) / Docker Compose"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Ubuntu / Environment Version
+      placeholder: "Ubuntu 24.04 LTS amd64 · Docker 27.x · FoxRouter v0.4.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Go to '...'
+        2. Configure '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Diagnostic Output (Redacted)
+      render: shell
+      placeholder: "Paste output from `sudo foxrouter status` or the Panel Connection Tester..."

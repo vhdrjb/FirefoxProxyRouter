@@ -1,0 +1,216 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  decryptSecret,
+  encryptSecret,
+  hashPassword,
+  hashSessionToken,
+  loadOrCreateMasterKey,
+  VaultDecryptionError,
+  verifyPassword,
+} from './security/vault.js';
+import {
+  adminUsers,
+  bootstrapDefaults,
+  cloudflareSettings,
+  createDatabaseContext,
+  firefoxAccountsMeta,
+  proxyPools,
+  SettingsRepository,
+  switchEvents,
+} from './db/index.js';
+import { createServer } from './index.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foxrouter-phase1-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('Phase 1 — Vault & Crypto Security', () => {
+  it('generates and persists a 0600 master.key and performs round-trip AES-256-GCM encryption', () => {
+    const dataDir = makeTempDir();
+    const key1 = loadOrCreateMasterKey(dataDir, '');
+    const key2 = loadOrCreateMasterKey(dataDir, '');
+
+    expect(key1.length).toBe(32);
+    expect(key1.equals(key2)).toBe(true);
+
+    const keyStat = fs.statSync(path.join(dataDir, 'master.key'));
+    expect(keyStat.mode & 0o777).toBe(0o600);
+
+    const secretToken = 'eyJhIjoiY2xvdWRmbGFyZS10dW5uZWwtdG9rZW4tc2VjcmV0In0=';
+    const encrypted1 = encryptSecret(secretToken, key1);
+    const encrypted2 = encryptSecret(secretToken, key1);
+
+    // Distinct random IV per encryption
+    expect(encrypted1).not.toBe(encrypted2);
+    expect(encrypted1).not.toContain(secretToken);
+
+    expect(decryptSecret(encrypted1, key1)).toBe(secretToken);
+    expect(decryptSecret(encrypted2, key1)).toBe(secretToken);
+  });
+
+  it('detects ciphertext tampering or wrong master key via GCM authTag', () => {
+    const dataDir = makeTempDir();
+    const key = loadOrCreateMasterKey(dataDir, '');
+    const wrongKey = Buffer.alloc(32, 7);
+
+    const encrypted = encryptSecret('top-secret-api-token', key);
+    expect(() => decryptSecret(encrypted, wrongKey)).toThrow(VaultDecryptionError);
+
+    // Flip the final hex character of ciphertext
+    const lastChar = encrypted.at(-1) === 'a' ? 'b' : 'a';
+    const tampered = encrypted.slice(0, -1) + lastChar;
+    expect(() => decryptSecret(tampered, key)).toThrow(VaultDecryptionError);
+  });
+
+  it('hashes and verifies passwords with scrypt and timing-safe checks', async () => {
+    const password = 'Correct-Horse-Battery-Staple-99!';
+    const hash = await hashPassword(password);
+
+    expect(hash.startsWith('scrypt:v1:')).toBe(true);
+    expect(await verifyPassword(password, hash)).toBe(true);
+    expect(await verifyPassword('Wrong-Password!', hash)).toBe(false);
+    expect(hashSessionToken('sess_abc').length).toBe(64);
+  });
+});
+
+describe('Phase 1 — SQLite WAL Database & Drizzle Repositories', () => {
+  it('initializes foxrouter.db in WAL mode, bootstraps encrypted defaults, and performs CRUD', async () => {
+    const dataDir = makeTempDir();
+    const ctx = createDatabaseContext({ dataDir });
+
+    const journalMode = ctx.sqlite.pragma('journal_mode', { simple: true });
+    expect(journalMode).toBe('wal');
+
+    const boot = await bootstrapDefaults(ctx);
+    expect(boot.adminUsername).toBe('admin');
+    expect(boot.generatedInitialPassword).toBeTruthy();
+
+    // Verify admin password hash works
+    const adminRow = ctx.db
+      .select()
+      .from(adminUsers)
+      .where(eq(adminUsers.username, 'admin'))
+      .get();
+    expect(adminRow).toBeDefined();
+    expect(
+      await verifyPassword(boot.generatedInitialPassword!, adminRow!.passwordHash),
+    ).toBe(true);
+
+    // Verify default loopback proxy pool 127.0.0.1:10810 has encrypted SOCKS5 password
+    const defaultPool = ctx.db
+      .select()
+      .from(proxyPools)
+      .where(eq(proxyPools.id, 'pool-default'))
+      .get();
+    expect(defaultPool).toBeDefined();
+    expect(defaultPool!.listenHost).toBe('127.0.0.1');
+    expect(defaultPool!.listenPort).toBe(10810);
+    expect(defaultPool!.encryptedSocksPassword.startsWith('enc:v1:')).toBe(true);
+    const decryptedSocksPass = decryptSecret(
+      defaultPool!.encryptedSocksPassword,
+      ctx.masterKey,
+    );
+    expect(decryptedSocksPass.length).toBeGreaterThan(10);
+
+    // Verify encrypted Cloudflare token storage (never plaintext on disk)
+    const cfApiToken = 'cf_live_token_super_secret_12345';
+    ctx.db
+      .update(cloudflareSettings)
+      .set({
+        mode: 'tunnel',
+        rootDomain: 'stealth.example.com',
+        encryptedApiToken: encryptSecret(cfApiToken, ctx.masterKey),
+      })
+      .where(eq(cloudflareSettings.id, 1))
+      .run();
+
+    const rawDbBytes = fs.readFileSync(ctx.dbFilePath, 'utf8');
+    const walPath = `${ctx.dbFilePath}-wal`;
+    const rawWalBytes = fs.existsSync(walPath) ? fs.readFileSync(walPath, 'utf8') : '';
+    expect(rawDbBytes).not.toContain(cfApiToken);
+    expect(rawWalBytes).not.toContain(cfApiToken);
+
+    // Insert Firefox account meta & switch event
+    ctx.db
+      .insert(firefoxAccountsMeta)
+      .values({
+        accountId: 'fx-acc-1',
+        email: 'chain1@mozilla.example',
+        poolId: 'pool-default',
+        priority: 0,
+        enabled: true,
+        updatedAt: new Date().toISOString(),
+      })
+      .run();
+
+    ctx.db
+      .insert(switchEvents)
+      .values({
+        id: 'sw-1',
+        timestamp: new Date().toISOString(),
+        poolId: 'pool-default',
+        fromAccountId: 'fx-acc-0',
+        fromEmail: 'chain0@mozilla.example',
+        toAccountId: 'fx-acc-1',
+        toEmail: 'chain1@mozilla.example',
+        reason: 'threshold_reached',
+        activeQuotaPercent: 94.2,
+        switchDurationMs: 18.5,
+      })
+      .run();
+
+    const settingsRepo = new SettingsRepository(ctx);
+    settingsRepo.saveWiseSwitchPolicy({
+      thresholdPercent: 92,
+      strategy: 'earliest_reset',
+      balancedRotationGb: 5,
+      autoRecoverOnReset: true,
+      allowLastAccountTo100Percent: true,
+      lowPoolAlertGb: 25,
+      cooldownMinutesOnTransientError: 15,
+    });
+    expect(settingsRepo.getWiseSwitchPolicy().strategy).toBe('earliest_reset');
+    expect(settingsRepo.getWiseSwitchPolicy().thresholdPercent).toBe(92);
+
+    ctx.close();
+  });
+
+  it('boots Fastify /api/health cleanly against SQLite context', async () => {
+    const dataDir = makeTempDir();
+    const { app } = await createServer({ dataDir });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      ok: boolean;
+      wiseSwitchThresholdPercent: number;
+      nonWebPortMode: string;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.wiseSwitchThresholdPercent).toBe(94);
+    expect(body.nonWebPortMode).toBe('strict_block');
+
+    await app.close();
+  });
+});

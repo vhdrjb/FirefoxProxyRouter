@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+# Multi-stage static Linux amd64/arm64 container for FoxRouter Custom Firefox Core.
+#
+# Host-Safety Invariants:
+#   - 100% TUN-free (zero /dev/net/tun, zero CAP_NET_ADMIN, zero host route manipulation).
+#   - Runs as unprivileged user foxcore (UID 10001) with read-only rootfs compatibility.
+#   - Uses vendored Go modules (-mod=vendor) for reproducible offline/airgapped builds.
+
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG VERSION=0.2.0
+
+WORKDIR /src/packages/firefox-core
+COPY packages/firefox-core/ ./
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -mod=vendor -trimpath \
+    -ldflags="-s -w -X github.com/vhdrjb/FirefoxProxyRouter/packages/firefox-core/internal/version.Current=${VERSION}" \
+    -o /out/foxrouter-core ./cmd/foxrouter-core
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata && \
+    addgroup -g 10001 -S foxcore && \
+    adduser -u 10001 -S -G foxcore -h /var/lib/foxrouter/firefox-core foxcore && \
+    mkdir -p /var/lib/foxrouter/firefox-core && \
+    chown -R foxcore:foxcore /var/lib/foxrouter
+
+COPY --from=builder /out/foxrouter-core /usr/local/bin/foxrouter-core
+
+USER 10001:10001
+WORKDIR /var/lib/foxrouter/firefox-core
+VOLUME ["/var/lib/foxrouter/firefox-core"]
+
+# Loopback-only ports inside shared network namespace / container loopback:
+#   10810..10819 -> Local SOCKS5 + HTTP CONNECT egress pools
+#   10820        -> Local REST/SSE control API (X-FoxRouter-Internal-Token required)
+EXPOSE 10810 10820
+
+ENTRYPOINT ["/usr/local/bin/foxrouter-core"]
+CMD ["-data-dir", "/var/lib/foxrouter/firefox-core", "-api-listen", "127.0.0.1:10820", "-default-socks-listen", "127.0.0.1:10810"]

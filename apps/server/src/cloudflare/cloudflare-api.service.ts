@@ -1,0 +1,326 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { CloudflareTunnelRoute } from '@foxrouter/shared';
+
+export interface CloudflareApiOptions {
+  apiBaseUrl?: string;
+  simulationMode?: boolean;
+}
+
+export interface ProvisionedTunnelResult {
+  tunnelId: string;
+  tunnelName: string;
+  tunnelToken: string;
+  cnameTarget: string;
+}
+
+export interface CloudflareIngressRulePayload {
+  hostname?: string;
+  path?: string;
+  service: string;
+  originRequest?: {
+    http2Origin?: boolean;
+    noTLSVerify?: boolean;
+  };
+}
+
+/** Official Cloudflare Anycast IPv4 & IPv6 CIDR blocks (AS13335) */
+export const CLOUDFLARE_IPV4_CIDRS = [
+  '173.245.48.0/20',
+  '103.21.244.0/22',
+  '103.22.200.0/22',
+  '103.31.4.0/22',
+  '141.101.64.0/18',
+  '108.162.192.0/18',
+  '190.93.240.0/20',
+  '188.114.96.0/20',
+  '197.234.240.0/22',
+  '198.41.128.0/17',
+  '162.158.0.0/15',
+  '104.16.0.0/13',
+  '104.24.0.0/14',
+  '172.64.0.0/13',
+  '131.0.72.0/22',
+] as const;
+
+export const CLOUDFLARE_IPV6_CIDRS = [
+  '2400:cb00::/32',
+  '2606:4700::/32',
+  '2803:f800::/32',
+  '2405:b500::/32',
+  '2405:8100::/32',
+  '2a06:98c0::/29',
+  '2c0f:f248::/32',
+] as const;
+
+/**
+ * Generates an Ubuntu UFW / iptables Origin Lockdown script restricting TCP/UDP 443
+ * exclusively to official Cloudflare edge CIDRs (used in `cdn_origin_lock` mode).
+ */
+export function generateCloudflareOriginFirewallScript(options: {
+  sshPort?: number;
+  mode: 'tunnel' | 'cdn_origin_lock';
+}): string {
+  const sshPort = options.sshPort ?? 22;
+  const lines: string[] = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    '# FoxRouter — Automated Ubuntu VPS IP Cloaking Firewall Script',
+    `# Generated Mode: ${options.mode}`,
+    '',
+    'ufw --force reset',
+    'ufw default deny incoming',
+    'ufw default allow outgoing',
+    `ufw allow ${sshPort}/tcp comment "FoxRouter SSH Admin Access"`,
+  ];
+
+  if (options.mode === 'tunnel') {
+    lines.push(
+      '# Cloudflare Tunnel (cloudflared) requires ZERO open public proxy or panel ports!',
+      '# All panel, subscription, and WS/XHTTP/gRPC V2Ray traffic traverses outbound QUIC/H2 tunnel.',
+    );
+  } else {
+    lines.push(
+      '',
+      '# Allow HTTPS :443 ONLY from verified Cloudflare Anycast IPv4/IPv6 ranges (AS13335)',
+    );
+    for (const cidr of CLOUDFLARE_IPV4_CIDRS) {
+      lines.push(`ufw allow proto tcp from ${cidr} to any port 443 comment "Cloudflare IPv4"`);
+    }
+    for (const cidr of CLOUDFLARE_IPV6_CIDRS) {
+      lines.push(`ufw allow proto tcp from ${cidr} to any port 443 comment "Cloudflare IPv6"`);
+    }
+  }
+
+  lines.push('', 'ufw --force enable', 'ufw status numbered', '');
+  return lines.join('\n');
+}
+
+/**
+ * Compiles Cloudflare Tunnel remote ingress rules from FoxRouter's route table,
+ * automatically enabling `http2Origin: true` for gRPC inbounds and terminating with `http_status:404`.
+ */
+export function buildCloudflareTunnelIngressPayload(
+  routes: CloudflareTunnelRoute[],
+): { config: { ingress: CloudflareIngressRulePayload[] } } {
+  const activeRoutes = routes.filter((r) => r.enabled && r.hostname.trim().length > 0);
+  const ingress: CloudflareIngressRulePayload[] = activeRoutes.map((route) => {
+    const rule: CloudflareIngressRulePayload = {
+      hostname: route.hostname.trim(),
+      service: route.localTargetUrl,
+    };
+    if (route.pathPrefix && route.pathPrefix.trim().length > 0) {
+      rule.path = route.pathPrefix.trim();
+    }
+    if (route.http2Origin) {
+      rule.originRequest = {
+        http2Origin: true,
+      };
+    }
+    return rule;
+  });
+
+  // Cloudflare requires the final ingress rule to be a catch-all without hostname
+  ingress.push({
+    service: 'http_status:404',
+  });
+
+  return { config: { ingress } };
+}
+
+/**
+ * Cloudflare REST API v4 client for automated Tunnel creation, remote ingress sync,
+ * and proxied (`orange-cloud`) DNS CNAME provisioning.
+ */
+export class CloudflareApiService {
+  private readonly apiBaseUrl: string;
+  public readonly simulationMode: boolean;
+
+  private readonly simDnsRecords = new Map<string, { name: string; content: string; proxied: boolean }>();
+  private lastSyncedIngress: CloudflareIngressRulePayload[] = [];
+
+  constructor(options: CloudflareApiOptions = {}) {
+    this.apiBaseUrl = (
+      options.apiBaseUrl ??
+      process.env.CLOUDFLARE_API_BASE_URL ??
+      'https://api.cloudflare.com/client/v4'
+    ).replace(/\/+$/, '');
+    this.simulationMode =
+      options.simulationMode ??
+      (process.env.CLOUDFLARE_SIMULATION === '1' || process.env.NODE_ENV === 'test');
+  }
+
+  getSimulatedDnsRecords() {
+    return Array.from(this.simDnsRecords.values());
+  }
+
+  getLastSyncedIngress(): CloudflareIngressRulePayload[] {
+    return [...this.lastSyncedIngress];
+  }
+
+  async verifyApiToken(apiToken: string): Promise<{ valid: boolean; status: string }> {
+    if (this.simulationMode) {
+      const ok = apiToken.trim().length >= 10 && apiToken !== 'INVALID_CF_TOKEN';
+      return { valid: ok, status: ok ? 'active' : 'invalid' };
+    }
+
+    const res = await this.cfRequest<{ status?: string }>('/user/tokens/verify', apiToken, {
+      method: 'GET',
+    });
+    return {
+      valid: res.status === 'active',
+      status: res.status ?? 'unknown',
+    };
+  }
+
+  async ensureNamedTunnel(params: {
+    apiToken: string;
+    accountId: string;
+    tunnelName: string;
+    existingTunnelId?: string;
+  }): Promise<ProvisionedTunnelResult> {
+    if (this.simulationMode) {
+      const tunnelId = params.existingTunnelId || randomUUID();
+      const rawTokenObj = {
+        a: params.accountId || 'sim-account',
+        t: tunnelId,
+        s: randomBytes(32).toString('base64'),
+      };
+      const tunnelToken = Buffer.from(JSON.stringify(rawTokenObj), 'utf8').toString('base64');
+      return {
+        tunnelId,
+        tunnelName: params.tunnelName,
+        tunnelToken,
+        cnameTarget: `${tunnelId}.cfargotunnel.com`,
+      };
+    }
+
+    let tunnelId = params.existingTunnelId ?? '';
+    if (!tunnelId) {
+      const secret = randomBytes(32).toString('base64');
+      const created = await this.cfRequest<{ id: string }>(
+        `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel`,
+        params.apiToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: params.tunnelName,
+            tunnel_secret: secret,
+            config_src: 'cloudflare',
+          }),
+        },
+      );
+      tunnelId = created.id;
+    }
+
+    const tokenStr = await this.cfRequest<string>(
+      `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}/token`,
+      params.apiToken,
+      { method: 'GET' },
+    );
+
+    return {
+      tunnelId,
+      tunnelName: params.tunnelName,
+      tunnelToken: tokenStr,
+      cnameTarget: `${tunnelId}.cfargotunnel.com`,
+    };
+  }
+
+  async syncTunnelIngress(params: {
+    apiToken: string;
+    accountId: string;
+    tunnelId: string;
+    routes: CloudflareTunnelRoute[];
+  }): Promise<CloudflareIngressRulePayload[]> {
+    const payload = buildCloudflareTunnelIngressPayload(params.routes);
+    this.lastSyncedIngress = payload.config.ingress;
+
+    if (this.simulationMode) {
+      return payload.config.ingress;
+    }
+
+    await this.cfRequest(
+      `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel/${encodeURIComponent(params.tunnelId)}/configurations`,
+      params.apiToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    );
+    return payload.config.ingress;
+  }
+
+  async ensureProxiedCname(params: {
+    apiToken: string;
+    zoneId: string;
+    hostname: string;
+    tunnelId: string;
+  }): Promise<{ hostname: string; target: string; proxied: true }> {
+    const target = `${params.tunnelId}.cfargotunnel.com`;
+    const host = params.hostname.trim().toLowerCase();
+
+    if (this.simulationMode) {
+      this.simDnsRecords.set(host, {
+        name: host,
+        content: target,
+        proxied: true,
+      });
+      return { hostname: host, target, proxied: true };
+    }
+
+    const existing = await this.cfRequest<Array<{ id: string; type: string }>>(
+      `/zones/${encodeURIComponent(params.zoneId)}/dns_records?name=${encodeURIComponent(host)}`,
+      params.apiToken,
+      { method: 'GET' },
+    );
+
+    const recordBody = JSON.stringify({
+      type: 'CNAME',
+      name: host,
+      content: target,
+      ttl: 1, // Auto TTL
+      proxied: true,
+    });
+
+    if (existing.length > 0 && existing[0]?.id) {
+      await this.cfRequest(
+        `/zones/${encodeURIComponent(params.zoneId)}/dns_records/${encodeURIComponent(existing[0].id)}`,
+        params.apiToken,
+        { method: 'PUT', body: recordBody },
+      );
+    } else {
+      await this.cfRequest(
+        `/zones/${encodeURIComponent(params.zoneId)}/dns_records`,
+        params.apiToken,
+        { method: 'POST', body: recordBody },
+      );
+    }
+
+    return { hostname: host, target, proxied: true };
+  }
+
+  private async cfRequest<T>(
+    endpoint: string,
+    apiToken: string,
+    init: RequestInit,
+  ): Promise<T> {
+    const headers = new Headers(init.headers ?? {});
+    headers.set('Authorization', `Bearer ${apiToken}`);
+    headers.set('Content-Type', 'application/json');
+
+    const res = await fetch(`${this.apiBaseUrl}${endpoint}`, {
+      ...init,
+      headers,
+    });
+    const body = (await res.json()) as {
+      success?: boolean;
+      result?: T;
+      errors?: Array<{ message?: string }>;
+    };
+    if (!res.ok || !body.success) {
+      const errMsg = body.errors?.map((e) => e.message).join('; ') || `HTTP ${res.status}`;
+      throw new Error(`Cloudflare API ${endpoint} error: ${errMsg}`);
+    }
+    return body.result as T;
+  }
+}

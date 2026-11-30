@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  node-verify:
+    name: TypeScript, Vitest & SPA Build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install workspace dependencies
+        run: npm config delete nodedir --location=project || true && npm ci
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Run unit & integration test suites
+        run: npm test
+
+      - name: Build server & production React SPA
+        run: npm run build
+
+      - name: Verify Ubuntu installer & CLI scripts
+        run: |
+          bash -n deploy/install.sh
+          bash -n deploy/foxrouter.sh
+          bash deploy/install.sh --dry-run --firewall-profile tunnel --output-dir /tmp/foxrouter-ci-dryrun
+
+  go-core-verify:
+    name: Go TUN-Free Firefox Core
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: packages/firefox-core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run Go core test suites (vendored, zero-TUN)
+        env:
+          CGO_ENABLED: "0"
+        run: go test -mod=vendor -count=1 ./...
+
+      - name: Build static foxrouter-core binary
+        env:
+          CGO_ENABLED: "0"
+        run: go build -mod=vendor -trimpath -ldflags='-s -w' -o /tmp/foxrouter-core ./cmd/foxrouter-core
