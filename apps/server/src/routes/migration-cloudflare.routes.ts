@@ -185,6 +185,7 @@ export async function registerMigrationAndCloudflareRoutes(
       .where(eq(cloudflareSettings.id, 1))
       .get();
     const status = await cfTunnelSupervisor.getStatus();
+    const readiness = await cfTunnelSupervisor.probeConnector();
 
     const findings: Array<{
       code: string;
@@ -211,9 +212,24 @@ export async function registerMigrationAndCloudflareRoutes(
         severity: 'error',
         title: `Error 1033 — tunnel "${row.tunnelName}" has no healthy cloudflared connector`,
         detail:
-          'The DNS CNAME points to <tunnel-id>.cfargotunnel.com but no connected cloudflared daemon serves that tunnel, so Cloudflare returns 1033 for the domain.',
+          `The DNS CNAME points to <tunnel-id>.cfargotunnel.com but /ready reports ${readiness.readyConnections} edge connection(s), so Cloudflare returns 1033 for the domain.`,
         fix:
-          'Save & Sync Cloudflare Stealth (the Panel now ships cloudflared and auto-starts it), then run `foxrouter restart` on the VPS.',
+          'Click "Start / Restart Tunnel Connector" below. If it stays at 0, start the dedicated container on the VPS: `sudo foxrouter tunnel-start` (or `docker compose --profile tunnel up -d cloudflared`).',
+      });
+    }
+
+    // Error 502 = a connector is attached but the origin it proxies is unreachable.
+    if (row?.mode === 'tunnel' && status.tunnelStatus === 'healthy') {
+      findings.push({
+        code: '502-origin',
+        severity: 'warning',
+        title: `Error 502 — verify the origin is reachable on 127.0.0.1:${readiness.originPort}`,
+        detail:
+          'A 502 means cloudflared connected but could not fetch the origin. Inline tunnel ingress targets the in-container port, so this is usually a reverse proxy/port mismatch or the panel not yet healthy.',
+        fix:
+          'Run `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:' +
+          `${readiness.originPort}/api/health` +
+          '` inside the panel container. If you publish the panel on another host port and run cloudflared on the HOST, set FOXROUTER_TUNNEL_ORIGIN_PORT to that published port.',
       });
     }
 
@@ -252,19 +268,33 @@ export async function registerMigrationAndCloudflareRoutes(
       tunnelStatus: status.tunnelStatus,
       hostnames: status.routes.map((r) => r.hostname),
       cloudflareProxyPorts: [80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096],
+      readiness,
       findings,
     };
   });
 
-  app.get<{ Querystring: { sshPort?: string } }>(
+  app.get<{ Querystring: { sshPort?: string; reset?: string } }>(
     '/api/cloudflare/firewall-script',
     { preHandler: requireAdmin },
     async (req, reply) => {
       const sshPort = req.query.sshPort ? Number(req.query.sshPort) : 22;
-      const script = cfTunnelSupervisor.getOriginFirewallScript(sshPort);
+      const script = cfTunnelSupervisor.getOriginFirewallScript(sshPort, req.query.reset === '1');
       return reply
         .header('Content-Type', 'text/x-shellscript; charset=utf-8')
         .send(script);
     },
   );
+
+  /**
+   * Panel action for "Tunnel connector offline" (Cloudflare Error 1033): re-attaches the
+   * saved tunnel connector and returns live `/ready` readiness plus origin diagnostics.
+   */
+  app.post('/api/cloudflare/tunnel/restart', { preHandler: requireAdmin }, async () => {
+    const { status, readiness } = await cfTunnelSupervisor.restartConnector();
+    return {
+      ok: status.tunnelStatus === 'healthy',
+      status,
+      readiness,
+    };
+  });
 }

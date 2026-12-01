@@ -35,10 +35,12 @@ export function CloudflareTab({
   } | null>(null);
   const [fwScript, setFwScript] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [restartingTunnel, setRestartingTunnel] = useState(false);
   const [diagnostics, setDiagnostics] = useState<{
     mode: string;
     tunnelStatus: string;
     hostnames: string[];
+    readiness?: { readyConnections: number; external: boolean; originPort: number };
     findings: Array<{
       code: string;
       severity: 'error' | 'warning' | 'info';
@@ -100,6 +102,26 @@ export function CloudflareTab({
       onNotify('warning', err instanceof Error ? err.message : 'Cloudflare sync failed');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRestartTunnel = async () => {
+    setRestartingTunnel(true);
+    try {
+      const res = await api.restartTunnelConnector();
+      setCf(res.status);
+      const d = await api.getDomainDiagnostics();
+      setDiagnostics(d);
+      onNotify(
+        res.readiness.readyConnections > 0 ? 'success' : 'warning',
+        res.readiness.readyConnections > 0
+          ? `cloudflared connected (${res.readiness.readyConnections} edge conns) — domain should load`
+          : 'Connector still offline. On the VPS run: sudo foxrouter tunnel-start',
+      );
+    } catch (err) {
+      onNotify('warning', err instanceof Error ? err.message : 'Could not restart the tunnel connector');
+    } finally {
+      setRestartingTunnel(false);
     }
   };
 
@@ -171,13 +193,14 @@ export function CloudflareTab({
             <button
               type="button"
               onClick={async () => {
-                const script = await api.getFirewallScript(22);
+                // Tunnel mode only opens SSH and never resets existing UFW rules.
+                const script = await api.getFirewallScript(22, mode !== 'tunnel');
                 setFwScript(script);
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/6 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/12"
             >
               <Terminal className="h-3.5 w-3.5" />
-              UFW Lockdown Script
+              Firewall Script (Tunnel: SSH only)
             </button>
           </div>
         </div>
@@ -196,18 +219,47 @@ export function CloudflareTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-cyan-400" />
-              Domain Troubleshooting (Error 1003 / 1033)
+              Domain Troubleshooting (Error 1003 / 1033 / 502)
             </h3>
-            <button
-              type="button"
-              onClick={async () => {
-                const d = await api.getDomainDiagnostics();
-                setDiagnostics(d);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/6 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
-            >
-              <RefreshCw className="h-3.5 w-3.5" /> Re-check
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {diagnostics.readiness && (
+                <StatusPill
+                  tone={
+                    diagnostics.readiness.readyConnections > 0
+                      ? 'emerald'
+                      : diagnostics.mode === 'tunnel'
+                        ? 'rose'
+                        : 'slate'
+                  }
+                  pulse={diagnostics.readiness.readyConnections > 0}
+                >
+                  {diagnostics.readiness.readyConnections > 0
+                    ? `Tunnel ready · ${diagnostics.readiness.readyConnections} conn (origin :${diagnostics.readiness.originPort})`
+                    : `Tunnel not connected · 0 conns (Error 1033)`}
+                </StatusPill>
+              )}
+              {diagnostics.mode === 'tunnel' && (
+                <button
+                  type="button"
+                  disabled={restartingTunnel}
+                  onClick={() => void handleRestartTunnel()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${restartingTunnel ? 'animate-spin' : ''}`} />
+                  {restartingTunnel ? 'Connecting…' : 'Start / Restart Tunnel Connector'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const d = await api.getDomainDiagnostics();
+                  setDiagnostics(d);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/6 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Re-check
+              </button>
+            </div>
           </div>
           <div className="space-y-2">
             {diagnostics.findings.map((f) => (

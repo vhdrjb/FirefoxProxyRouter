@@ -422,6 +422,7 @@ class PanelApiClient {
     tunnelStatus: string;
     hostnames: string[];
     cloudflareProxyPorts: number[];
+    readiness?: { readyConnections: number; external: boolean; originPort: number };
     findings: Array<{
       code: string;
       severity: 'error' | 'warning' | 'info';
@@ -433,13 +434,22 @@ class PanelApiClient {
     return this.request('/api/cloudflare/domain-diagnostics');
   }
 
-  async getFirewallScript(sshPort = 22): Promise<string> {
+  /** Re-attaches the saved Cloudflare Tunnel connector (fixes Error 1033). */
+  async restartTunnelConnector(): Promise<{
+    ok: boolean;
+    status: CloudflareConfig;
+    readiness: { readyConnections: number; external: boolean; originPort: number };
+  }> {
+    return this.request('/api/cloudflare/tunnel/restart', { method: 'POST', body: '{}' });
+  }
+
+  async getFirewallScript(sshPort = 22, resetExistingRules = false): Promise<string> {
     const headers = new Headers();
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
-    const res = await fetch(`/api/cloudflare/firewall-script?sshPort=${sshPort}`, {
-      credentials: 'include',
-      headers,
-    });
+    const res = await fetch(
+      `/api/cloudflare/firewall-script?sshPort=${sshPort}${resetExistingRules ? '&reset=1' : ''}`,
+      { credentials: 'include', headers },
+    );
     return res.text();
   }
 

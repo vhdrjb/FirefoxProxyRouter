@@ -27,6 +27,7 @@ Commands:
   expose-local     Lock panel back to 127.0.0.1 & close public panel port on UFW
   reset-password   Generate and apply a new random admin password
   tunnel-setup     Configure standalone Cloudflare Tunnel token (eyJh...) & start cloudflared
+  tunnel-start     (Re)start the cloudflared connector & wait for edge readiness (fixes 1033)
   firewall-mode    Switch UFW firewall mode (tunnel | cdn_origin_lock | standard)
   logs [service]   Tail live container logs (foxrouter-panel | firefox-core | xui-engine | cloudflared)
   restart          Restart all FoxRouter containers cleanly
@@ -155,6 +156,35 @@ cmd_tunnel_setup() {
   update_env_var "CLOUDFLARE_TUNNEL_TOKEN" "$token"
   compose_cmd --profile tunnel up -d --force-recreate cloudflared
   echo "Cloudflare Tunnel container started in outbound HTTP/2 TLS mode (0 open public ports required)."
+}
+
+# Starts (or restarts) the dedicated cloudflared connector and waits for edge readiness.
+# `readyConnections > 0` is what clears Cloudflare Error 1033 for tunnel hostnames.
+cmd_tunnel_start() {
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  if [[ ! "${CLOUDFLARE_TUNNEL_TOKEN:-}" =~ ^.+$ ]]; then
+    echo "No CLOUDFLARE_TUNNEL_TOKEN in ${ENV_FILE}." >&2
+    echo "Run 'sudo foxrouter cloudflare-auto' (API token) or 'sudo foxrouter tunnel-setup' first." >&2
+    exit 1
+  fi
+
+  compose_cmd --profile tunnel up -d --force-recreate cloudflared
+
+  local ready=""
+  for _ in $(seq 1 20); do
+    ready="$(curl -fsS http://127.0.0.1:20241/ready 2>/dev/null || true)"
+    if [[ -n "$ready" && "$ready" != *'"readyConnections":0'* ]]; then
+      echo "Connector ready: ${ready}"
+      return 0
+    fi
+    sleep 3
+  done
+
+  echo "Connector did not report readiness after ~60s (Cloudflare Error 1033 persists)." >&2
+  echo "Recent cloudflared logs:" >&2
+  compose_cmd --profile tunnel logs --tail=40 cloudflared >&2 || true
+  return 1
 }
 
 cmd_cloudflare_auto() {
@@ -396,10 +426,11 @@ interactive_menu() {
   echo "  9) Restart Stack"
   echo " 10) Backup All Databases & Firefox Accounts"
   echo " 11) Update FoxRouter"
-  echo " 12) Completely Delete / Uninstall FoxRouter (containers, volumes, data)"
+  echo " 12) Start / Restart Cloudflare Tunnel Connector (fixes Error 1033)"
+  echo " 13) Completely Delete / Uninstall FoxRouter (containers, volumes, data)"
   echo "  0) Exit"
   echo "=========================================================="
-  read -r -p "Select an option [0-12]: " opt
+  read -r -p "Select an option [0-13]: " opt
   case "$opt" in
     1) cmd_status ;;
     2) cmd_credentials ;;
@@ -419,7 +450,8 @@ interactive_menu() {
       git pull --ff-only
       COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
       ;;
-    12)
+    12) cmd_tunnel_start ;;
+    13)
       echo ""
       echo "This permanently deletes ALL FoxRouter containers, volumes (accounts/db/certs),"
       echo "images, ${INSTALL_DIR} and UFW rules. SSH is always preserved."
@@ -467,6 +499,9 @@ case "$1" in
   tunnel-setup)
     cmd_tunnel_setup "${2:-}"
     ;;
+  tunnel-start|tunnel-restart)
+    cmd_tunnel_start
+    ;;
   firewall-mode)
     cmd_firewall_mode "${2:-tunnel}"
     ;;
@@ -479,6 +514,14 @@ case "$1" in
     ;;
   update)
     cd "$INSTALL_DIR"
+    # A hand-edited compose file blocks every future `git pull`; tell the operator exactly
+    # what to do instead of failing with a raw merge error.
+    if ! git diff --quiet -- deploy/docker-compose.yml 2>/dev/null; then
+      echo "deploy/docker-compose.yml has local edits that block 'git pull --ff-only'." >&2
+      echo "  Keep your values in .env, then run: git checkout -- deploy/docker-compose.yml" >&2
+      echo "  Or preserve them: git stash push -- deploy/docker-compose.yml && sudo foxrouter update" >&2
+      exit 1
+    fi
     git pull --ff-only
     COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
     ;;

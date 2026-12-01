@@ -65,13 +65,28 @@ export class CloudflareTunnelSupervisor {
   private tunnelStatus: TunnelHealthStatus = 'disconnected';
   private connectedEdgePops: string[] = [];
   private cachedPublicIp = '';
+  /**
+   * Origin port that Cloudflare Tunnel ingress points at.
+   *
+   * Both the internal connector (spawned by this process) and the dedicated
+   * `foxrouter-cloudflared` container share the panel container's network namespace, so
+   * the *in-container* Fastify port is correct — even when the panel is published on
+   * another host port (e.g. `FOXROUTER_PANEL_PORT=8080`). Only override
+   * `FOXROUTER_TUNNEL_ORIGIN_PORT` when cloudflared runs on the HOST, where it must use
+   * the PUBLISHED port. A mismatch here is the usual cause of Cloudflare Error 502.
+   */
+  private readonly tunnelOriginPort: number;
 
   constructor(
     private readonly dbContext: DatabaseContext,
     private readonly cfApi: CloudflareApiService,
     private readonly threeXUiBridge: ThreeXUiBridge,
     private readonly panelLocalPort = Number(process.env.PORT ?? 3000),
-  ) {}
+  ) {
+    const override = Number(process.env.FOXROUTER_TUNNEL_ORIGIN_PORT ?? '');
+    this.tunnelOriginPort =
+      Number.isFinite(override) && override > 0 ? override : this.panelLocalPort;
+  }
 
   async getStatus(): Promise<CloudflareConfig> {
     const row = this.dbContext.db
@@ -313,7 +328,7 @@ export class CloudflareTunnelSupervisor {
         serviceType: 'panel',
         hostname: cfRow.panelHostname,
         pathPrefix: '',
-        localTargetUrl: `http://127.0.0.1:${this.panelLocalPort}`,
+        localTargetUrl: `http://127.0.0.1:${this.tunnelOriginPort}`,
         http2Origin: false,
         inboundId: null,
         enabled: true,
@@ -326,7 +341,7 @@ export class CloudflareTunnelSupervisor {
         serviceType: 'subscription',
         hostname: cfRow.subHostname,
         pathPrefix: '',
-        localTargetUrl: `http://127.0.0.1:${this.panelLocalPort}`,
+        localTargetUrl: `http://127.0.0.1:${this.tunnelOriginPort}`,
         http2Origin: false,
         inboundId: null,
         enabled: true,
@@ -506,7 +521,7 @@ export class CloudflareTunnelSupervisor {
     };
   }
 
-  getOriginFirewallScript(sshPort = 22): string {
+  getOriginFirewallScript(sshPort = 22, resetExistingRules?: boolean): string {
     const cfRow = this.dbContext.db
       .select()
       .from(cloudflareSettings)
@@ -514,7 +529,7 @@ export class CloudflareTunnelSupervisor {
       .get();
 
     const mode = cfRow?.mode === 'cdn_origin_lock' ? 'cdn_origin_lock' : 'tunnel';
-    return generateCloudflareOriginFirewallScript({ sshPort, mode });
+    return generateCloudflareOriginFirewallScript({ sshPort, mode, resetExistingRules });
   }
 
   stop(): void {
@@ -543,6 +558,61 @@ export class CloudflareTunnelSupervisor {
       } catch {
         // Ignore boot-time tunnel credential errors; the Panel shows `error` status.
       }
+    }
+  }
+
+  /**
+   * Panel action: (re)connect the saved Tunnel connector and report live readiness.
+   * Never throws — returns the current status so the UI can render the result.
+   */
+  async restartConnector(): Promise<{
+    status: CloudflareConfig;
+    readiness: { readyConnections: number; external: boolean; originPort: number };
+  }> {
+    try {
+      const row = this.dbContext.db
+        .select()
+        .from(cloudflareSettings)
+        .where(eq(cloudflareSettings.id, 1))
+        .get();
+      if (row?.mode === 'tunnel' && row.encryptedTunnelToken) {
+        const tokenPlain = decryptSecret(row.encryptedTunnelToken, this.dbContext.masterKey);
+        // Force a fresh spawn: drop the current child so token changes take effect.
+        this.stop();
+        await this.startCloudflaredConnector(tokenPlain);
+      }
+      // Give the edge a brief moment to register before probing readiness.
+      await new Promise((r) => setTimeout(r, 750));
+    } catch {
+      // Status/readiness below still describes the failure for the UI.
+    }
+    return {
+      status: await this.getStatus(),
+      readiness: await this.probeConnector(),
+    };
+  }
+
+  /**
+   * Reads the `cloudflared --metrics` endpoint (`127.0.0.1:20241/ready`) to learn whether
+   * a connector is actually attached to the tunnel. `readyConnections === 0` while a
+   * proxied `<uuid>.cfargotunnel.com` CNAME exists is exactly Cloudflare Error 1033.
+   */
+  async probeConnector(): Promise<{ readyConnections: number; external: boolean; originPort: number }> {
+    try {
+      const res = await fetch('http://127.0.0.1:20241/ready', {
+        signal: AbortSignal.timeout(900),
+      });
+      if (!res.ok) {
+        return { readyConnections: 0, external: false, originPort: this.tunnelOriginPort };
+      }
+      const body = (await res.json()) as { readyConnections?: number };
+      return {
+        readyConnections: body.readyConnections ?? -1,
+        external: this.childProc === null,
+        originPort: this.tunnelOriginPort,
+      };
+    } catch {
+      return { readyConnections: 0, external: false, originPort: this.tunnelOriginPort };
     }
   }
 

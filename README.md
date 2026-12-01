@@ -133,6 +133,7 @@ sudo foxrouter expose-local           # Lock panel back to 127.0.0.1 stealth mod
 sudo foxrouter logs                   # Tail unified service logs
 sudo foxrouter reset-password         # Rotate panel admin password
 sudo foxrouter backup                 # Snapshot SQLite DBs, certs & Firefox tokens
+sudo foxrouter tunnel-start           # (Re)start the cloudflared connector & wait for /ready (fixes 1033)
 sudo foxrouter delete --yes           # COMPLETELY remove FoxRouter (SSH is always preserved)
 ```
 
@@ -225,10 +226,14 @@ When an inbound is exposed via **Cloudflare Tunnel**, FoxRouter automatically:
 | Symptom | Root cause | Automatic fix |
 | :--- | :--- | :--- |
 | Domain → `1003`, `http://<IP>:3000` works | DNS record is DNS-only (grey cloud) / points at the VPS IP without the orange cloud, so the browser falls back to raw-IP requests | **Save & Sync** deletes conflicting `A`/`AAAA`/`TXT` records on the hostname and creates a **proxied** record. In `cdn_origin_lock` mode it creates a **proxied `A` record (orange cloud) → VPS public IP**. |
-| Domain → `1033` / `502`, tunnel silently offline | Proxied `CNAME` exists but nothing is connected to the tunnel (container restarted, `cloudflared` missing) | The panel image now **ships `cloudflared`**, re-attaches the saved tunnel on boot, detects an already-healthy `foxrouter-cloudflared` container on `127.0.0.1:20241/ready` (no double-spawn), and the CDC `CNAME` is rewritten to the current tunnel ID. |
+| Domain → `1033`, tunnel silently offline | Proxied `CNAME` exists but **no connector** is attached to the tunnel (`/ready` reports 0 connections) | The panel image **guarantees `cloudflared`** (build fails fast, `.deb` fallback), re-attaches the saved tunnel on boot, and detects an already-healthy `foxrouter-cloudflared` container on `127.0.0.1:20241/ready` (no double-spawn). One click in the UI — **Start / Restart Tunnel Connector** — or `sudo foxrouter tunnel-start` on the VPS. |
+| Domain → `502` (gateway) | A connector **is** attached but the origin it proxies is unreachable — published-port vs in-container port mismatch, or the panel isn't healthy yet | Ingress targets the **in-container** port (`3000`) by default, which is correct because the connector shares the panel's netns even when published on `8080`. If cloudflared runs on the **HOST**, set `FOXROUTER_TUNNEL_ORIGIN_PORT` to the published port. |
+| Turning UFW on makes the domain break | UFW is not the cause: `cloudflared` is **egress-only**, so `default deny incoming` cannot block it | Tunnel-mode firewall script now only opens SSH and **never runs `ufw --force reset`**; the diagnostic card reports live `/ready` connections instead of guessing. |
 | Domain on a CDN (orange cloud) returns `1003`/`522` | Origin served on a port Cloudflare **does not proxy** (e.g. `:3000`) | Cloudflare proxies only `80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096`. Use `--panel-port 8080` (installer now defaults CDN mode to `8080`) or `sudo foxrouter expose-public <domain> 8080`. |
 
-The **Cloudflare** tab now shows a live **Domain Troubleshooting (Error 1003 / 1033)** card driven by `GET /api/cloudflare/domain-diagnostics`, listing each detected misconfiguration with its exact fix.
+The **Cloudflare** tab now shows a live **Domain Troubleshooting (Error 1003 / 1033 / 502)** card driven by `GET /api/cloudflare/domain-diagnostics`. It lists each detected misconfiguration with its exact fix, shows a **`Tunnel ready · N conns (origin :3000)`** pill from `127.0.0.1:20241/ready`, and offers **Start / Restart Tunnel Connector** (`POST /api/cloudflare/tunnel/restart`) so a dead connector can be revived without SSH.
+
+Note: **enabling UFW can never cause Error 1033 or 502** — the connector is egress-only. 1033 means "no connector attached"; 502 means "connector attached, origin unreachable".
 
 ---
 
