@@ -381,10 +381,29 @@ export class FirefoxCoreBridge {
       const sessionId = `si-${randomUUID().slice(0, 12)}`;
       const nowIso = new Date().toISOString();
       // Deterministic simulation convention:
+      // - emails containing "+captcha" or "captcha@" pause for Fastly image CAPTCHA
       // - emails containing "+otp" or "otp@" pause for 6-digit email verification code
       // - emails containing "+totp" pause for 2FA TOTP code
       // - all other valid credentials complete immediately
       const lower = email.toLowerCase();
+      if (lower.includes('+captcha') || lower.startsWith('captcha@')) {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="80"><rect width="220" height="80" fill="#f8fafc"/><text x="32" y="54" font-family="monospace" font-size="34" font-weight="bold" fill="#ea580c" letter-spacing="8">8PHSC</text><line x1="15" y1="20" x2="205" y2="62" stroke="#dc2626" stroke-width="2"/></svg>`;
+        const dataUri = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+        const session: SignInSession & { expectedCode: string } = {
+          sessionId,
+          email,
+          state: 'captcha',
+          promptMessage: 'Type the characters in the image.',
+          captchaImageUrl: dataUri,
+          accountId: null,
+          errorMessage: null,
+          createdAt: nowIso,
+          expectedCode: '8PHSC',
+        };
+        this.simSignIns.set(sessionId, session);
+        const { expectedCode: _ignored, ...publicView } = session;
+        return publicView;
+      }
       if (lower.includes('+otp') || lower.startsWith('otp@')) {
         const session: SignInSession & { expectedCode: string } = {
           sessionId,
@@ -451,10 +470,11 @@ export class FirefoxCoreBridge {
       return publicView;
     }
 
-    return this.requestJson<SignInSession>('/v1/signin/start', {
+    const res = await this.requestJson<Record<string, unknown>>('/v1/signin/start', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
+    return this.normalizeCoreSignInSession(res, email);
   }
 
   async getSignInSession(sessionId: string): Promise<SignInSession | null> {
@@ -465,12 +485,58 @@ export class FirefoxCoreBridge {
       return publicView;
     }
     try {
-      return await this.requestJson<SignInSession>(
+      const res = await this.requestJson<Record<string, unknown>>(
         `/v1/signin/${encodeURIComponent(sessionId)}`,
         { method: 'GET' },
       );
+      return this.normalizeCoreSignInSession(res);
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Lists every in-flight / awaiting-code / recently failed sign-in session so the
+   * Panel can render pending accounts even after the Add Account modal is closed.
+   */
+  async listSignInSessions(): Promise<SignInSession[]> {
+    if (this.simulationMode) {
+      const now = Date.now();
+      const out: SignInSession[] = [];
+      for (const [id, s] of this.simSignIns.entries()) {
+        const ageMs = now - new Date(s.createdAt).getTime();
+        if (s.state === 'completed' && ageMs > 10 * 60 * 1000) {
+          this.simSignIns.delete(id);
+          continue;
+        }
+        const { expectedCode: _ignored, ...publicView } = s;
+        out.push(publicView);
+      }
+      out.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      return out;
+    }
+
+    try {
+      const res = await this.requestJson<{ sessions?: Record<string, unknown>[] }>('/v1/signin', {
+        method: 'GET',
+      });
+      return (res.sessions ?? []).map((raw) => this.normalizeCoreSignInSession(raw));
+    } catch {
+      return [];
+    }
+  }
+
+  async cancelSignInSession(sessionId: string): Promise<void> {
+    if (this.simulationMode) {
+      this.simSignIns.delete(sessionId);
+      return;
+    }
+    try {
+      await this.requestJson(`/v1/signin/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // Ignore already-closed session
     }
   }
 
@@ -480,8 +546,8 @@ export class FirefoxCoreBridge {
       if (!s) {
         throw new Error('Sign-in session not found');
       }
-      if (code.trim().length < 4) {
-        s.errorMessage = 'Verification code must be at least 4 digits';
+      if (code.trim().length < 3) {
+        s.errorMessage = 'Verification answer is too short';
         const { expectedCode: _ignored, ...publicView } = s;
         return publicView;
       }
@@ -489,18 +555,64 @@ export class FirefoxCoreBridge {
       s.state = 'completed';
       s.accountId = created.id;
       s.promptMessage = null;
+      s.captchaImageUrl = null;
       s.errorMessage = null;
       const { expectedCode: _ignored, ...publicView } = s;
       return publicView;
     }
 
-    return this.requestJson<SignInSession>(
+    const res = await this.requestJson<Record<string, unknown>>(
       `/v1/signin/${encodeURIComponent(sessionId)}/verify`,
       {
         method: 'POST',
         body: JSON.stringify({ code }),
       },
     );
+    return this.normalizeCoreSignInSession(res);
+  }
+
+  async resendSignInCode(sessionId: string): Promise<SignInSession> {
+    if (this.simulationMode) {
+      const s = this.simSignIns.get(sessionId);
+      if (!s) {
+        throw new Error('Sign-in session not found');
+      }
+      if (s.state !== 'email_code' && s.state !== 'unblock_code') {
+        throw new Error(`Cannot resend verification code while session is in state "${s.state}"`);
+      }
+      s.promptMessage =
+        s.state === 'unblock_code'
+          ? `Sent a fresh unblock code to ${s.email}.`
+          : `Sent a fresh 6-digit verification code to ${s.email}.`;
+      s.errorMessage = null;
+      const { expectedCode: _ignored, ...publicView } = s;
+      return publicView;
+    }
+
+    const res = await this.requestJson<Record<string, unknown>>(
+      `/v1/signin/${encodeURIComponent(sessionId)}/resend`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+    return this.normalizeCoreSignInSession(res);
+  }
+
+  private normalizeCoreSignInSession(
+    raw: Record<string, unknown>,
+    fallbackEmail = 'account@example.com',
+  ): SignInSession {
+    return {
+      sessionId: String(raw.sessionId ?? ''),
+      email: String(raw.email ?? fallbackEmail),
+      state: (raw.state as SignInSession['state']) ?? 'starting',
+      promptMessage: raw.promptMessage ? String(raw.promptMessage) : null,
+      captchaImageUrl: raw.captchaImageUrl ? String(raw.captchaImageUrl) : null,
+      accountId: raw.accountId ? String(raw.accountId) : null,
+      errorMessage: raw.errorMessage ? String(raw.errorMessage) : null,
+      createdAt: raw.createdAt ? String(raw.createdAt) : new Date().toISOString(),
+    };
   }
 
   async inspectBackupZip(zipBuffer: Buffer): Promise<BackupInspectResponse> {
@@ -692,6 +804,7 @@ export class FirefoxCoreBridge {
         api_relay_ech: config.apiRelayEch,
         hello_split: config.helloSplit,
         doh_servers: config.dohServers,
+        upstream_socks5: config.upstreamSocks5 ?? '',
       }),
     });
   }

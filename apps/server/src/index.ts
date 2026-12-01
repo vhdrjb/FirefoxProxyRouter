@@ -183,6 +183,14 @@ export async function createServer(
 
   const startLoops = options.enableBackgroundLoops ?? process.env.NODE_ENV !== 'test';
   if (startLoops) {
+    coreBridge
+      .updateNetworkBypass(settingsRepo.getNetworkBypassConfig())
+      .catch(() => {
+        // Core may still be warming up on container start
+      });
+    cfTunnelSupervisor.resumeSavedTunnelOnBoot().catch(() => {
+      // Ignore boot tunnel resume failure
+    });
     wiseSwitcher.start(3000);
     telemetry.start(2000);
   }

@@ -527,6 +527,44 @@ export class WiseSwitcherSupervisor extends EventEmitter {
       }));
   }
 
+  markBulkSessionCompleted(signInSessionId: string): void {
+    const nowIso = new Date().toISOString();
+    this.dbContext.db
+      .update(bulkAccountQueue)
+      .set({
+        status: 'completed',
+        challengeType: null,
+        errorText: null,
+        updatedAt: nowIso,
+      })
+      .where(eq(bulkAccountQueue.signInSessionId, signInSessionId))
+      .run();
+  }
+
+  /** Removes a single bulk queue row (used by Panel "Cancel / Dismiss"). */
+  removeBulkQueueItem(id: string): boolean {
+    const before = this.dbContext.db
+      .select({ id: bulkAccountQueue.id })
+      .from(bulkAccountQueue)
+      .where(eq(bulkAccountQueue.id, id))
+      .get();
+    if (!before) return false;
+    this.dbContext.db.delete(bulkAccountQueue).where(eq(bulkAccountQueue.id, id)).run();
+    return true;
+  }
+
+  /** Clears finished / failed bulk rows so the Panel only shows actionable entries. */
+  clearFinishedBulkQueueEntries(): number {
+    const rows = this.dbContext.db.select().from(bulkAccountQueue).all();
+    const removable = rows.filter(
+      (r) => r.status === 'completed' || r.status === 'failed',
+    );
+    for (const r of removable) {
+      this.dbContext.db.delete(bulkAccountQueue).where(eq(bulkAccountQueue.id, r.id)).run();
+    }
+    return removable.length;
+  }
+
   async processBulkQueueOnce(): Promise<void> {
     if (this.bulkWorkerRunning) return;
     this.bulkWorkerRunning = true;
@@ -541,7 +579,18 @@ export class WiseSwitcherSupervisor extends EventEmitter {
         const nowIso = new Date().toISOString();
         try {
           const password = decryptSecret(item.encryptedPassword, this.dbContext.masterKey);
-          const session = await this.coreBridge.startSignIn(item.email, password);
+          let session = await this.coreBridge.startSignIn(item.email, password);
+
+          // Wait while Go foxrouter-core finishes Fastly PoW/PAT + FxA login
+          for (let attempt = 0; attempt < 90 && session.state === 'starting'; attempt++) {
+            await new Promise((r) => setTimeout(r, 500));
+            const polled = await this.coreBridge.getSignInSession(session.sessionId);
+            if (polled) {
+              session = polled;
+            } else {
+              break;
+            }
+          }
 
           if (session.state === 'completed' && session.accountId) {
             await this.coreBridge.updateAccountMeta(session.accountId, {

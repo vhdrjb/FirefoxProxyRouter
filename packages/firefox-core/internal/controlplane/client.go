@@ -13,10 +13,13 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	utls "github.com/refraction-networking/utls"
 	"golang.org/x/net/http2"
+	xproxy "golang.org/x/net/proxy"
 
 	"github.com/vhdrjb/FirefoxProxyRouter/packages/firefox-core/internal/firefoxtls"
 	"github.com/vhdrjb/FirefoxProxyRouter/packages/firefox-core/internal/hellosplit"
@@ -137,10 +140,68 @@ func DialContext(ctx context.Context, network, address string) (net.Conn, error)
 	return dial(ctx, network, address)
 }
 
-// dial connects through the configured resolver, the TLS over it sending
-// its ClientHello as network.hello_split says: the filter that stops the
-// VPN's servers may stop these names too.
+// dial connects through the configured upstream SOCKS5 proxy (if any) or
+// the configured resolver, wrapping TLS ClientHello according to hellosplit.
+var upstreamSocksDialer atomic.Value // holds upstreamDialerHolder
+
+type upstreamDialerHolder struct {
+	dial xproxy.ContextDialer
+}
+
+// SetUpstreamSOCKS5 configures an optional upstream SOCKS5 proxy URL
+// (e.g. "socks5://user:pass@127.0.0.1:40000" or "127.0.0.1:40000") for all
+// control-plane requests (Mozilla FxA, Fastly challenge solver, Guardian).
+// Passing an empty string disables upstream SOCKS5 routing.
+func SetUpstreamSOCKS5(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		upstreamSocksDialer.Store(upstreamDialerHolder{dial: nil})
+		return nil
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "socks5://" + trimmed
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid upstream SOCKS5 URL: %w", err)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "socks5", "socks5h":
+	default:
+		return fmt.Errorf("unsupported upstream proxy scheme %q (expected socks5://)", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return errors.New("upstream SOCKS5 host:port is required")
+	}
+	var auth *xproxy.Auth
+	if parsed.User != nil {
+		pw, _ := parsed.User.Password()
+		auth = &xproxy.Auth{
+			User:     parsed.User.Username(),
+			Password: pw,
+		}
+	}
+	baseDialer := &net.Dialer{Timeout: dialTimeout}
+	d, err := xproxy.SOCKS5("tcp", parsed.Host, auth, baseDialer)
+	if err != nil {
+		return fmt.Errorf("configuring upstream SOCKS5 dialer: %w", err)
+	}
+	cd, ok := d.(xproxy.ContextDialer)
+	if !ok {
+		return errors.New("SOCKS5 dialer does not implement ContextDialer")
+	}
+	upstreamSocksDialer.Store(upstreamDialerHolder{dial: cd})
+	return nil
+}
+
 func dial(ctx context.Context, network, address string) (net.Conn, error) {
+	if holder, ok := upstreamSocksDialer.Load().(upstreamDialerHolder); ok && holder.dial != nil {
+		conn, err := holder.dial.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return hellosplit.Wrap(conn), nil
+	}
 	conn, err := resolver.Dial(ctx, network, address)
 	if err != nil {
 		return nil, err

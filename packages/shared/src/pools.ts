@@ -62,6 +62,7 @@ export const NetworkBypassConfigSchema = z.object({
     'https://8.8.8.8/dns-query',
     'https://9.9.9.9/dns-query',
   ]),
+  upstreamSocks5: z.string().default(''),
 });
 export type NetworkBypassConfig = z.infer<typeof NetworkBypassConfigSchema>;
 

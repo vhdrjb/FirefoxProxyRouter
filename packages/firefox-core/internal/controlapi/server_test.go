@@ -245,6 +245,43 @@ func TestSignInStateMachinePoolsAndLocations(t *testing.T) {
 		t.Fatalf("expected sign-in state %q, got %q", StepEmailCode, current.State)
 	}
 
+	// The pending session must be visible in GET /v1/signin so the Panel can
+	// surface awaiting-OTP accounts even after the browser is refreshed.
+	listResp := authReq(t, http.MethodGet, ts.URL+"/v1/signin", token, nil, "")
+	if listResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(listResp.Body)
+		listResp.Body.Close()
+		t.Fatalf("GET /v1/signin failed (%d): %s", listResp.StatusCode, b)
+	}
+	var listBody struct {
+		Sessions []SignInSessionView `json:"sessions"`
+	}
+	_ = json.NewDecoder(listResp.Body).Decode(&listBody)
+	listResp.Body.Close()
+	foundPending := false
+	for _, s := range listBody.Sessions {
+		if s.SessionID == started.SessionID && s.State == StepEmailCode {
+			foundPending = true
+		}
+	}
+	if !foundPending {
+		t.Fatalf("expected GET /v1/signin to list pending session %s, got %+v", started.SessionID, listBody.Sessions)
+	}
+
+	// Request a fresh OTP code via POST /v1/signin/{sessionId}/resend
+	resendResp := authReq(t, http.MethodPost, ts.URL+"/v1/signin/"+started.SessionID+"/resend", token, bytes.NewBufferString(`{}`), "application/json")
+	if resendResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resendResp.Body)
+		resendResp.Body.Close()
+		t.Fatalf("POST /v1/signin/%s/resend failed (%d): %s", started.SessionID, resendResp.StatusCode, b)
+	}
+	var resent SignInSessionView
+	_ = json.NewDecoder(resendResp.Body).Decode(&resent)
+	resendResp.Body.Close()
+	if resent.State != StepEmailCode {
+		t.Fatalf("expected resend to keep state %q, got %+v", StepEmailCode, resent)
+	}
+
 	// Submit OTP code 654321
 	verResp := authReq(t, http.MethodPost, ts.URL+"/v1/signin/"+started.SessionID+"/verify", token, bytes.NewBufferString(`{"code":"654321"}`), "application/json")
 	verResp.Body.Close()

@@ -21,8 +21,10 @@ services:
       - no-new-privileges:true
     environment:
       NODE_ENV: production
-      HOST: ${FOXROUTER_BIND_HOST:-127.0.0.1}
-      PORT: ${FOXROUTER_PANEL_PORT:-3000}
+      # Must bind 0.0.0.0 inside the container so Docker port forwarding from host 127.0.0.1:3000 reaches Fastify;
+      # external/loopback host exposure is strictly governed by `ports:` below (`FOXROUTER_BIND_HOST`).
+      HOST: 0.0.0.0
+      PORT: 3000
       FOXROUTER_DATA_DIR: /var/lib/foxrouter-panel
       FOXROUTER_MASTER_KEY: ${FOXROUTER_MASTER_KEY}
       FOXROUTER_ADMIN_USER: ${FOXROUTER_ADMIN_USER:-admin}
@@ -103,7 +105,9 @@ services:
       - "tunnel"
       - "--no-autoupdate"
       - "--protocol"
-      - "quic"
+      - "${CLOUDFLARED_PROTOCOL:-http2}"
+      - "--metrics"
+      - "127.0.0.1:20241"
       - "run"
       - "--token"
       - "${CLOUDFLARE_TUNNEL_TOKEN:-}"

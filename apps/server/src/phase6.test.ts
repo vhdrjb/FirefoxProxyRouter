@@ -56,6 +56,11 @@ describe('Phase 6 — Hardened Docker Packaging, Ubuntu Installer & CLI Verifica
     expect(coreDockerContent).toContain('CGO_ENABLED=0');
     expect(panelDockerContent).toContain('USER 10002:10002');
     expect(panelDockerContent).toContain('HEALTHCHECK');
+
+    // Container Fastify must bind 0.0.0.0 so Docker host 127.0.0.1:3000 port forwarding succeeds,
+    // and cloudflared must default to HTTP/2 TLS (--protocol ${CLOUDFLARED_PROTOCOL:-http2}) so UDP/QUIC blocks don't cause Error 1033
+    expect(composeContent).toContain('HOST: 0.0.0.0');
+    expect(composeContent).toContain('${CLOUDFLARED_PROTOCOL:-http2}');
   });
 
   it('executes install.sh dry-run across tunnel, cdn_origin_lock, and standard stealth profiles cleanly', () => {
@@ -132,5 +137,68 @@ describe('Phase 6 — Hardened Docker Packaging, Ubuntu Installer & CLI Verifica
     expect(helpOut).toContain('tunnel-setup');
     expect(helpOut).toContain('firewall-mode');
     expect(helpOut).toContain('backup');
+    expect(helpOut).toContain('delete');
+    expect(helpOut).toContain('--purge');
+  });
+
+  it('ships a complete delete/uninstall script wired into install.sh and the foxrouter CLI', () => {
+    const deleteScript = path.join(repoRoot, 'deploy/delete.sh');
+    const uninstallScript = path.join(repoRoot, 'deploy/uninstall.sh');
+    const installScript = path.join(repoRoot, 'deploy/install.sh');
+    const cliScript = path.join(repoRoot, 'deploy/foxrouter.sh');
+
+    expect(fs.existsSync(deleteScript)).toBe(true);
+    expect(fs.existsSync(uninstallScript)).toBe(true);
+    // Must be executable so `bash deploy/delete.sh` and repo-installed copies both work.
+    expect(fs.statSync(deleteScript).mode & 0o111).toBeTruthy();
+    expect(fs.statSync(uninstallScript).mode & 0o111).toBeTruthy();
+
+    const deleteBody = fs.readFileSync(deleteScript, 'utf8');
+    // Every artefact of an installation must be covered.
+    for (const container of [
+      'foxrouter-cloudflared',
+      'foxrouter-panel',
+      'foxrouter-firefox-core',
+      'foxrouter-xui',
+    ]) {
+      expect(deleteBody).toContain(container);
+    }
+    for (const volume of ['panel_data', 'firefox_core_data', 'xui_db', 'xui_certs']) {
+      expect(deleteBody).toContain(volume);
+    }
+    expect(deleteBody).toContain('/usr/local/bin/foxrouter');
+    expect(deleteBody).toContain('99-foxrouter-bbr.conf');
+    expect(deleteBody).toContain('--dry-run');
+    expect(deleteBody).toContain('--yes');
+    // UFW cleanup must always re-allow SSH before/after deleting rules.
+    expect(deleteBody).toContain('ufw allow "${SSH_PORT}/tcp"');
+
+    const installBody = fs.readFileSync(installScript, 'utf8');
+    expect(installBody).toContain('--delete');
+    expect(installBody).toContain('--uninstall');
+    expect(installBody).toContain('--purge');
+    expect(installBody).toContain('5) Completely Delete / Uninstall FoxRouter');
+
+    const cliBody = fs.readFileSync(cliScript, 'utf8');
+    expect(cliBody).toContain('cmd_delete');
+    expect(cliBody).toContain('12) Completely Delete / Uninstall FoxRouter');
+
+    // Dry-run must succeed and must not touch the system.
+    const dryOut = execFileSync(
+      'bash',
+      [deleteScript, '--dry-run', '--install-dir', path.join(repoRoot, 'does-not-exist')],
+      { encoding: 'utf8' },
+    );
+    expect(dryOut).toContain('DRY-RUN complete');
+    expect(dryOut).toContain('SSH');
+
+    // install.sh --delete --dry-run must delegate to delete.sh
+    const installDry = execFileSync(
+      'bash',
+      [installScript, '--delete', '--dry-run', '--install-dir', path.join(repoRoot, 'nope')],
+      { encoding: 'utf8' },
+    );
+    expect(installDry).toContain('Complete Delete / Uninstall');
+    expect(installDry).toContain('DRY-RUN complete');
   });
 });

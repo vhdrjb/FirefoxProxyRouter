@@ -32,8 +32,16 @@ Commands:
   restart          Restart all FoxRouter containers cleanly
   update           Pull latest git commits and rebuild containers with zero data loss
   backup           Create timestamped .tar.gz snapshot of SQLite DB, certs & Firefox tokens
-  uninstall        Stop containers and remove FoxRouter (preserves backups unless --purge)
+  uninstall        Stop containers and remove the CLI (data/volumes preserved; --purge wipes everything)
+  delete           Completely delete FoxRouter: containers, volumes, images, /opt/foxrouter,
+                   sysctl tuning & UFW rules (SSH port always kept). Supports --yes / --dry-run
   -h, --help       Show this help text
+
+Examples:
+  sudo foxrouter delete --yes               # full non-interactive wipe
+  sudo foxrouter delete --dry-run           # preview every deletion step
+  sudo foxrouter uninstall --purge --yes    # same as delete
+  sudo foxrouter uninstall                  # keep volumes & backups, only stop/remove CLI
 EOF
 }
 
@@ -117,11 +125,21 @@ cmd_credentials() {
   echo "Bootstrap Pass   : ${FOXROUTER_ADMIN_PASSWORD:-(changed in panel)}"
 }
 
+compose_up_recreate() {
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  if [[ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]]; then
+    compose_cmd --profile tunnel up -d --force-recreate "$@"
+  else
+    compose_cmd up -d --force-recreate "$@"
+  fi
+}
+
 cmd_reset_password() {
   local new_pass
   new_pass="$(openssl rand -hex 10)"
   update_env_var "FOXROUTER_ADMIN_PASSWORD" "$new_pass"
-  compose_cmd up -d foxrouter-panel
+  compose_up_recreate
   echo "Updated FOXROUTER_ADMIN_PASSWORD in ${ENV_FILE} -> ${new_pass}"
 }
 
@@ -135,8 +153,8 @@ cmd_tunnel_setup() {
     exit 1
   fi
   update_env_var "CLOUDFLARE_TUNNEL_TOKEN" "$token"
-  compose_cmd --profile tunnel up -d cloudflared
-  echo "Cloudflare Tunnel container started in outbound QUIC mode (0 open public ports required)."
+  compose_cmd --profile tunnel up -d --force-recreate cloudflared
+  echo "Cloudflare Tunnel container started in outbound HTTP/2 TLS mode (0 open public ports required)."
 }
 
 cmd_cloudflare_auto() {
@@ -167,10 +185,9 @@ cmd_cloudflare_auto() {
 
   if [[ -z "$api_token" ]]; then
     echo "=== Automatic Cloudflare Subdomain & Tunnel Provisioning ==="
-    echo "Create an API Token at https://dash.cloudflare.com/profile/api-tokens with:"
-    echo "  1) Account -> Cloudflare Tunnel -> Edit"
-    echo "  2) Zone    -> Zone              -> Read"
-    echo "  3) Zone    -> DNS               -> Edit"
+    echo "Create an API Token at https://dash.cloudflare.com/profile/api-tokens -> 'Start from scratch':"
+    echo "  Policy 1 (Account - All accounts) : Cloudflare Tunnel -> Edit"
+    echo "  Policy 2 (Zone    - All zones)    : Zone -> Read, DNS -> Edit"
     echo ""
     read -r -p "Cloudflare API Token: " api_token
   fi
@@ -264,8 +281,8 @@ PY
 
   if [[ -n "$cf_token_out" ]]; then
     update_env_var "CLOUDFLARE_TUNNEL_TOKEN" "$cf_token_out"
-    echo "-> Starting dedicated 'cloudflared' QUIC edge container..."
-    compose_cmd --profile tunnel up -d cloudflared
+    echo "-> Starting dedicated 'cloudflared' HTTP/2 TLS edge container..."
+    compose_cmd --profile tunnel up -d --force-recreate cloudflared
   fi
 
   echo ""
@@ -302,7 +319,7 @@ cmd_expose_public() {
   cmd_firewall_mode "standard"
 
   echo "-> Recreating FoxRouter containers with 0.0.0.0:${panel_port} binding..."
-  compose_cmd up -d --force-recreate
+  compose_up_recreate
 
   echo ""
   echo "======================================================================"
@@ -317,7 +334,7 @@ cmd_expose_local() {
   source "$ENV_FILE"
   update_env_var "FOXROUTER_BIND_HOST" "127.0.0.1"
   cmd_firewall_mode "tunnel"
-  compose_cmd up -d --force-recreate
+  compose_up_recreate
   echo "Panel locked back to 127.0.0.1:${FOXROUTER_PANEL_PORT:-3000} (zero public panel ports)."
 }
 
@@ -344,6 +361,26 @@ cmd_backup() {
   echo "Encrypted state backup archive written to: ${out}"
 }
 
+# Fully removes FoxRouter while always preserving SSH access.
+cmd_delete() {
+  local delete_script="${INSTALL_DIR}/deploy/delete.sh"
+  if [[ ! -f "$delete_script" ]]; then
+    local self_dir
+    self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [[ -f "${self_dir}/delete.sh" ]]; then
+      delete_script="${self_dir}/delete.sh"
+    fi
+  fi
+
+  if [[ ! -f "$delete_script" ]]; then
+    echo "Error: delete.sh not found in ${INSTALL_DIR}/deploy or next to this CLI." >&2
+    echo "Download it from the repository (deploy/delete.sh) and re-run." >&2
+    exit 1
+  fi
+
+  exec bash "$delete_script" --install-dir "$INSTALL_DIR" "$@"
+}
+
 interactive_menu() {
   echo "=========================================================="
   echo "  FoxRouter Ubuntu Server Control Menu"
@@ -359,9 +396,10 @@ interactive_menu() {
   echo "  9) Restart Stack"
   echo " 10) Backup All Databases & Firefox Accounts"
   echo " 11) Update FoxRouter"
+  echo " 12) Completely Delete / Uninstall FoxRouter (containers, volumes, data)"
   echo "  0) Exit"
   echo "=========================================================="
-  read -r -p "Select an option [0-11]: " opt
+  read -r -p "Select an option [0-12]: " opt
   case "$opt" in
     1) cmd_status ;;
     2) cmd_credentials ;;
@@ -379,7 +417,18 @@ interactive_menu() {
     11)
       cd "$INSTALL_DIR"
       git pull --ff-only
-      COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_cmd up -d --build --force-recreate
+      COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
+      ;;
+    12)
+      echo ""
+      echo "This permanently deletes ALL FoxRouter containers, volumes (accounts/db/certs),"
+      echo "images, ${INSTALL_DIR} and UFW rules. SSH is always preserved."
+      read -r -p "Type 'delete' to confirm: " confirm_delete
+      if [[ "$confirm_delete" == "delete" ]]; then
+        cmd_delete --yes
+      else
+        echo "Aborted."
+      fi
       ;;
     0) exit 0 ;;
     *) echo "Invalid option" >&2; exit 1 ;;
@@ -431,15 +480,34 @@ case "$1" in
   update)
     cd "$INSTALL_DIR"
     git pull --ff-only
-    COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_cmd up -d --build --force-recreate
+    COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
     ;;
   backup)
     cmd_backup
     ;;
+  delete)
+    shift
+    cmd_delete "$@"
+    ;;
   uninstall)
-    compose_cmd --profile tunnel down
-    rm -f /usr/local/bin/foxrouter
-    echo "FoxRouter containers stopped and CLI removed. Volumes preserved for safety."
+    shift
+    PURGE=0
+    PASSTHRU=()
+    for arg in "$@"; do
+      case "$arg" in
+        --purge|--delete|--all) PURGE=1 ;;
+        *) PASSTHRU+=("$arg") ;;
+      esac
+    done
+    if [[ "$PURGE" == "1" ]]; then
+      cmd_delete "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
+    else
+      compose_cmd --profile tunnel down
+      rm -f /usr/local/bin/foxrouter
+      echo "FoxRouter containers stopped and CLI removed."
+      echo "Volumes, ${INSTALL_DIR} and backups were preserved for safety."
+      echo "For a COMPLETE wipe run: sudo foxrouter delete --yes"
+    fi
     ;;
   *)
     echo "Unknown command: $1" >&2

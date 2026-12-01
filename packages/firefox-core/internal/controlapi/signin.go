@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -46,10 +47,11 @@ type SignInSessionView struct {
 }
 
 type signInFlow struct {
-	mu     sync.Mutex
-	view   SignInSessionView
-	input  chan string
-	cancel context.CancelFunc
+	mu           sync.Mutex
+	view         SignInSessionView
+	sessionToken string
+	input        chan string
+	cancel       context.CancelFunc
 }
 
 type SignInRunnerFunc func(ctx context.Context, email, password string, ask func(state, prompt, captcha, errText string) (string, error)) (string, error)
@@ -103,7 +105,7 @@ func (r *signInRegistry) Start(email, password string) (SignInSessionView, error
 
 	go func() {
 		defer cancel()
-		acctID, err := runner(ctx, email, password, func(state, prompt, captcha, errText string) (string, error) {
+		acctID, err := runner(flow.withContext(ctx), email, password, func(state, prompt, captcha, errText string) (string, error) {
 			return flow.ask(ctx, state, prompt, captcha, errText)
 		})
 		flow.finish(acctID, err)
@@ -122,6 +124,32 @@ func (r *signInRegistry) Get(sessionID string) (SignInSessionView, bool) {
 	return f.snapshot(), true
 }
 
+// List returns every non-completed sign-in session plus recently finished
+// sessions so the Panel can always surface in-flight / awaiting-code accounts,
+// even after a modal is closed or the browser is refreshed.
+func (r *signInRegistry) List() []SignInSessionView {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now().UTC()
+	views := make([]SignInSessionView, 0, len(r.flows))
+	for _, f := range r.flows {
+		snap := f.snapshot()
+		if snap.State == StepCompleted && now.Sub(snap.UpdatedAt) > signInRetention {
+			continue
+		}
+		if snap.CreatedAt.IsZero() {
+			snap.CreatedAt = snap.UpdatedAt
+		}
+		views = append(views, snap)
+	}
+
+	sort.Slice(views, func(i, j int) bool {
+		return views[i].UpdatedAt.After(views[j].UpdatedAt)
+	})
+	return views
+}
+
 func (r *signInRegistry) Verify(sessionID, code string) (SignInSessionView, error) {
 	r.mu.Lock()
 	f, ok := r.flows[sessionID]
@@ -135,6 +163,71 @@ func (r *signInRegistry) Verify(sessionID, code string) (SignInSessionView, erro
 	// Give the goroutine a brief moment to advance state
 	time.Sleep(15 * time.Millisecond)
 	return f.snapshot(), nil
+}
+
+type signInFlowKey struct{}
+
+func (f *signInFlow) withContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, signInFlowKey{}, f)
+}
+
+func signInFlowFrom(ctx context.Context) *signInFlow {
+	f, _ := ctx.Value(signInFlowKey{}).(*signInFlow)
+	return f
+}
+
+func (f *signInFlow) setAuthContext(email, sessionToken string) {
+	f.mu.Lock()
+	if email != "" {
+		f.view.Email = email
+	}
+	f.sessionToken = sessionToken
+	f.mu.Unlock()
+}
+
+func (r *signInRegistry) Resend(ctx context.Context, sessionID string) (SignInSessionView, error) {
+	r.mu.Lock()
+	f, ok := r.flows[sessionID]
+	r.mu.Unlock()
+	if !ok {
+		return SignInSessionView{}, errors.New("sign-in session not found")
+	}
+
+	f.mu.Lock()
+	state := f.view.State
+	email := f.view.Email
+	sessionToken := f.sessionToken
+	f.mu.Unlock()
+
+	resendCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+
+	switch state {
+	case StepEmailCode:
+		if sessionToken != "" {
+			if err := fxa.ResendSessionCode(resendCtx, sessionToken); err != nil {
+				return SignInSessionView{}, err
+			}
+		}
+		f.mu.Lock()
+		f.view.PromptMessage = fmt.Sprintf("Sent a fresh 6-digit verification code to %s.", email)
+		f.view.ErrorMessage = ""
+		f.view.UpdatedAt = time.Now().UTC()
+		f.mu.Unlock()
+		return f.snapshot(), nil
+	case StepUnblockCode:
+		if err := fxa.SendUnblockCode(resendCtx, email); err != nil {
+			return SignInSessionView{}, err
+		}
+		f.mu.Lock()
+		f.view.PromptMessage = fmt.Sprintf("Sent a fresh unblock code to %s.", email)
+		f.view.ErrorMessage = ""
+		f.view.UpdatedAt = time.Now().UTC()
+		f.mu.Unlock()
+		return f.snapshot(), nil
+	default:
+		return SignInSessionView{}, fmt.Errorf("cannot resend code while sign-in is in state %q", state)
+	}
 }
 
 func (r *signInRegistry) Cancel(sessionID string) bool {
@@ -228,6 +321,9 @@ func (r *signInRegistry) defaultRun(
 
 	resp, err := fxa.Login(ctx, email, password)
 	email = fxa.SignedInEmail(email, resp, err)
+	if flow := signInFlowFrom(ctx); flow != nil {
+		flow.setAuthContext(email, "")
+	}
 	lastErrText := ""
 	for attempt := 0; fxa.Errno(err) == fxa.ErrnoRequestBlocked && attempt < maxCodeAttempts; attempt++ {
 		if attempt == 0 {
@@ -243,41 +339,77 @@ func (r *signInRegistry) defaultRun(
 		}
 		resp, err = fxa.LoginWithUnblockCode(ctx, email, password, code)
 		email = fxa.SignedInEmail(email, resp, err)
+		if flow := signInFlowFrom(ctx); flow != nil {
+			flow.setAuthContext(email, "")
+		}
 	}
 	if err != nil {
 		return "", err
 	}
 
+	if flow := signInFlowFrom(ctx); flow != nil {
+		flow.setAuthContext(email, resp.SessionToken)
+	}
+
+	var token *fxa.TokenResponse
 	if !resp.Verified {
-		step, prompt, verifyFn := StepEmailCode, fmt.Sprintf("Enter the 6-digit verification code emailed to %s.", email), fxa.VerifySession
-		if resp.VerificationMethod == "totp-2fa" {
-			step, prompt, verifyFn = StepTOTP, "Enter the 6-digit TOTP code from your authenticator app.", fxa.VerifyTOTP
+		emailVerified := resp.EmailVerified == nil || *resp.EmailVerified
+		if resp.VerificationMethod != "totp-2fa" && emailVerified && resp.VerificationReason != "change_password" {
+			// Mozilla FxA sets verified=false (tokenVerified=false) on heuristic
+			// unrecognized-device logins while keeping mustVerify=false unless the
+			// session is flagged suspect/global/syncEmail. Try exchanging the OAuth
+			// token first: if mustVerify==false, FxA grants the VPN token directly
+			// without needing any OTP!
+			if directTok, tokErr := fxa.OAuthTokenDirect(ctx, resp.SessionToken); tokErr == nil && directTok != nil {
+				token = directTok
+			} else if errno := fxa.Errno(tokErr); errno != fxa.ErrnoUnverifiedSession && errno != fxa.ErrnoUnverifiedAccount && errno != 0 {
+				return "", tokErr
+			}
 		}
-		errMsg := ""
-		verified := false
-		for tries := 0; tries < maxCodeAttempts; tries++ {
-			code, askErr := ask(step, prompt, "", errMsg)
-			if askErr != nil {
-				return "", askErr
+
+		if token == nil {
+			// Ensure Mozilla actually delivers a 6-digit OTP email when verification
+			// is required (e.g. newly registered unverified accounts where /account/login
+			// defaulted to verificationMethod="email" link, or sessions where login
+			// verification email was deferred).
+			if resp.VerificationMethod != "totp-2fa" && resp.VerificationMethod != "email-2fa" {
+				if resendErr := fxa.ResendSessionCode(ctx, resp.SessionToken); resendErr != nil {
+					logx.Warn("requesting 6-digit code via /session/resend_code failed email=%s err=%s", logx.Email(email), logx.Err(resendErr))
+				}
 			}
-			verifyErr := verifyFn(ctx, resp.SessionToken, code)
-			if verifyErr == nil {
-				verified = true
-				break
+
+			step, prompt, verifyFn := StepEmailCode, fmt.Sprintf("Enter the 6-digit verification code emailed to %s.", email), fxa.VerifySession
+			if resp.VerificationMethod == "totp-2fa" {
+				step, prompt, verifyFn = StepTOTP, "Enter the 6-digit TOTP code from your authenticator app.", fxa.VerifyTOTP
 			}
-			if fxa.HTTPStatus(verifyErr) == http.StatusTooManyRequests {
-				return "", verifyErr
+			errMsg := ""
+			verified := false
+			for tries := 0; tries < maxCodeAttempts; tries++ {
+				code, askErr := ask(step, prompt, "", errMsg)
+				if askErr != nil {
+					return "", askErr
+				}
+				verifyErr := verifyFn(ctx, resp.SessionToken, code)
+				if verifyErr == nil {
+					verified = true
+					break
+				}
+				if fxa.HTTPStatus(verifyErr) == http.StatusTooManyRequests {
+					return "", verifyErr
+				}
+				errMsg = fxa.Message(verifyErr)
 			}
-			errMsg = fxa.Message(verifyErr)
-		}
-		if !verified {
-			return "", errors.New("maximum verification code attempts exceeded")
+			if !verified {
+				return "", errors.New("maximum verification code attempts exceeded")
+			}
 		}
 	}
 
-	token, err := fxa.OAuthTokenDirect(ctx, resp.SessionToken)
-	if err != nil {
-		return "", err
+	if token == nil {
+		token, err = fxa.OAuthTokenDirect(ctx, resp.SessionToken)
+		if err != nil {
+			return "", err
+		}
 	}
 	_ = fxa.DestroySession(ctx, resp.SessionToken)
 

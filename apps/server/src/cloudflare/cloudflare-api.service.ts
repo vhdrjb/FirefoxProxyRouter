@@ -260,15 +260,22 @@ export class CloudflareApiService {
 
     let tunnelId = params.existingTunnelId ?? '';
     if (!tunnelId) {
-      const existingList = await this.cfRequest<Array<{ id: string; name: string; deleted_at?: string | null }>>(
+      const existingList = await this.cfRequest<
+        Array<{ id: string; name: string; config_src?: string; deleted_at?: string | null }>
+      >(
         `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel?name=${encodeURIComponent(params.tunnelName)}&is_deleted=false`,
         params.apiToken,
         { method: 'GET' },
       );
-      const found = existingList.find((t) => !t.deleted_at && t.name === params.tunnelName);
+      const found = existingList.find(
+        (t) => !t.deleted_at && t.name === params.tunnelName && t.config_src !== 'local',
+      );
       if (found?.id) {
         tunnelId = found.id;
       } else {
+        const effectiveName = existingList.some((t) => !t.deleted_at && t.name === params.tunnelName)
+          ? `${params.tunnelName}-remote`
+          : params.tunnelName;
         const secret = randomBytes(32).toString('base64');
         const created = await this.cfRequest<{ id: string }>(
           `/accounts/${encodeURIComponent(params.accountId)}/cfd_tunnel`,
@@ -276,7 +283,7 @@ export class CloudflareApiService {
           {
             method: 'POST',
             body: JSON.stringify({
-              name: params.tunnelName,
+              name: effectiveName,
               tunnel_secret: secret,
               config_src: 'cloudflare',
             }),
@@ -342,7 +349,7 @@ export class CloudflareApiService {
       return { hostname: host, target, proxied: true };
     }
 
-    const existing = await this.cfRequest<Array<{ id: string; type: string }>>(
+    const existing = await this.cfRequest<Array<{ id: string; type: string; name: string }>>(
       `/zones/${encodeURIComponent(params.zoneId)}/dns_records?name=${encodeURIComponent(host)}`,
       params.apiToken,
       { method: 'GET' },
@@ -356,9 +363,23 @@ export class CloudflareApiService {
       proxied: true,
     });
 
-    if (existing.length > 0 && existing[0]?.id) {
+    const exactMatches = existing.filter((r) => r.name.toLowerCase() === host);
+    const existingCname = exactMatches.find((r) => r.type.toUpperCase() === 'CNAME');
+
+    // Remove conflicting A / AAAA / TXT records on the same hostname so Cloudflare allows CNAME creation
+    for (const conflict of exactMatches) {
+      if (conflict.id !== existingCname?.id && (conflict.type === 'A' || conflict.type === 'AAAA')) {
+        await this.cfRequest(
+          `/zones/${encodeURIComponent(params.zoneId)}/dns_records/${encodeURIComponent(conflict.id)}`,
+          params.apiToken,
+          { method: 'DELETE' },
+        );
+      }
+    }
+
+    if (existingCname?.id) {
       await this.cfRequest(
-        `/zones/${encodeURIComponent(params.zoneId)}/dns_records/${encodeURIComponent(existing[0].id)}`,
+        `/zones/${encodeURIComponent(params.zoneId)}/dns_records/${encodeURIComponent(existingCname.id)}`,
         params.apiToken,
         { method: 'PUT', body: recordBody },
       );
@@ -371,6 +392,78 @@ export class CloudflareApiService {
     }
 
     return { hostname: host, target, proxied: true };
+  }
+
+  /**
+   * Orange-Cloud CDN (`cdn_origin_lock`) mode DNS: creates a proxied split-brain `A` record
+   * (`<hostname>` -> VPS public IP, orange cloud ON) so requests hit Cloudflare's edge and are
+   * forwarded to the origin — never a raw-IP request that returns Error 1003.
+   *
+   * Any conflicting `CNAME` / `AAAA` on the exact hostname is replaced, because a hostname can
+   * only hold a single record set and a stale CNAME would otherwise shadow the origin A record.
+   */
+  async ensureProxiedARecord(params: {
+    apiToken: string;
+    zoneId: string;
+    hostname: string;
+    publicIp: string;
+  }): Promise<{ hostname: string; target: string; proxied: true } | null> {
+    const host = params.hostname.trim().toLowerCase();
+    const ip = params.publicIp.trim();
+    if (!host || !/^[0-9a-fA-F:.]+$/.test(ip)) {
+      return null;
+    }
+
+    if (this.simulationMode) {
+      this.simDnsRecords.set(host, { name: host, content: ip, proxied: true });
+      return { hostname: host, target: ip, proxied: true };
+    }
+
+    const existing = await this.cfRequest<Array<{ id: string; type: string; name: string }>>(
+      `/zones/${encodeURIComponent(params.zoneId)}/dns_records?name=${encodeURIComponent(host)}`,
+      params.apiToken,
+      { method: 'GET' },
+    );
+    const exactMatches = existing.filter((r) => r.name.toLowerCase() === host);
+    const isV6 = ip.includes(':');
+    const wantedType = isV6 ? 'AAAA' : 'A';
+    const existingMatch = exactMatches.find((r) => r.type.toUpperCase() === wantedType);
+
+    // Drop conflicting record types on the same name (CNAME collides with A/AAAA).
+    for (const conflict of exactMatches) {
+      const type = conflict.type.toUpperCase();
+      if (conflict.id !== existingMatch?.id && (type === 'CNAME' || type === 'A' || type === 'AAAA')) {
+        await this.cfRequest(
+          `/zones/${encodeURIComponent(params.zoneId)}/dns_records/${encodeURIComponent(conflict.id)}`,
+          params.apiToken,
+          { method: 'DELETE' },
+        );
+      }
+    }
+
+    const recordBody = JSON.stringify({
+      type: wantedType,
+      name: host,
+      content: ip,
+      ttl: 1,
+      proxied: true,
+    });
+
+    if (existingMatch?.id) {
+      await this.cfRequest(
+        `/zones/${encodeURIComponent(params.zoneId)}/dns_records/${encodeURIComponent(existingMatch.id)}`,
+        params.apiToken,
+        { method: 'PUT', body: recordBody },
+      );
+    } else {
+      await this.cfRequest(
+        `/zones/${encodeURIComponent(params.zoneId)}/dns_records`,
+        params.apiToken,
+        { method: 'POST', body: recordBody },
+      );
+    }
+
+    return { hostname: host, target: ip, proxied: true };
   }
 
   private async cfRequest<T>(

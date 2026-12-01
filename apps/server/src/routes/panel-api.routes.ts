@@ -369,6 +369,10 @@ export async function registerPanelApiRoutes(
       if (!session) {
         return reply.code(404).send({ error: 'Sign-in session not found' });
       }
+      if (session.state === 'completed') {
+        wiseSwitcher.markBulkSessionCompleted(req.params.sessionId);
+        await wiseSwitcher.reconcileAllPools();
+      }
       return session;
     },
   );
@@ -380,11 +384,50 @@ export async function registerPanelApiRoutes(
       const body = z.object({ code: z.string().min(1) }).parse(req.body);
       const session = await coreBridge.verifySignInCode(req.params.sessionId, body.code);
       if (session.state === 'completed') {
+        wiseSwitcher.markBulkSessionCompleted(req.params.sessionId);
         await wiseSwitcher.reconcileAllPools();
       }
       return session;
     },
   );
+
+  app.post<{ Params: { sessionId: string } }>(
+    '/api/accounts/signin/:sessionId/resend',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      try {
+        const session = await coreBridge.resendSignInCode(req.params.sessionId);
+        return session;
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Failed to resend verification code',
+        });
+      }
+    },
+  );
+
+  app.delete<{ Params: { sessionId: string } }>(
+    '/api/accounts/signin/:sessionId',
+    { preHandler: requireAdmin },
+    async (req) => {
+      await coreBridge.cancelSignInSession(req.params.sessionId);
+      return { ok: true };
+    },
+  );
+
+  // Pending (in-flight / awaiting OTP / CAPTCHA / TOTP) accounts + bulk queue.
+  // Polled by Account Chain so pending accounts stay visible after refresh.
+  app.get('/api/accounts/pending', { preHandler: requireAdmin }, async () => {
+    const [sessions, bulkQueue] = await Promise.all([
+      coreBridge.listSignInSessions(),
+      Promise.resolve(wiseSwitcher.getBulkQueueStatus()),
+    ]);
+    const pendingSessions = sessions.filter((s) => s.state !== 'completed');
+    const pendingQueue = bulkQueue.filter(
+      (q) => q.status === 'queued' || q.status === 'needs_challenge' || q.status === 'failed',
+    );
+    return { sessions: pendingSessions, queue: pendingQueue };
+  });
 
   app.post('/api/accounts/bulk', { preHandler: requireAdmin }, async (req) => {
     const body = z
@@ -400,6 +443,18 @@ export async function registerPanelApiRoutes(
   app.get('/api/accounts/bulk', { preHandler: requireAdmin }, async () => {
     return { queue: wiseSwitcher.getBulkQueueStatus() };
   });
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/accounts/bulk/:id',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      const removed = wiseSwitcher.removeBulkQueueItem(req.params.id);
+      if (!removed) {
+        return reply.code(404).send({ error: 'Bulk queue entry not found' });
+      }
+      return { ok: true };
+    },
+  );
 
   app.post(
     '/api/accounts/backup/inspect',

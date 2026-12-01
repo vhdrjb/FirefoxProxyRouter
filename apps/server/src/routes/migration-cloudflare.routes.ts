@@ -173,6 +173,89 @@ export async function registerMigrationAndCloudflareRoutes(
     return cfTunnelSupervisor.verifyVpsIpStealth(body.vpsPublicIp);
   });
 
+  /**
+   * Explains why a domain shows Cloudflare Error 1003 (raw IP / non-proxied DNS record)
+   * or 1033 (proxied CNAME to a tunnel with no healthy cloudflared connector) and what
+   * action to take, based on the ACTUAL live configuration on this VPS.
+   */
+  app.get('/api/cloudflare/domain-diagnostics', { preHandler: requireAdmin }, async () => {
+    const row = dbContext.db
+      .select()
+      .from(cloudflareSettings)
+      .where(eq(cloudflareSettings.id, 1))
+      .get();
+    const status = await cfTunnelSupervisor.getStatus();
+
+    const findings: Array<{
+      code: string;
+      severity: 'error' | 'warning' | 'info';
+      title: string;
+      detail: string;
+      fix: string;
+    }> = [];
+
+    if (!row || row.mode === 'off') {
+      findings.push({
+        code: 'direct-ip-only',
+        severity: 'warning',
+        title: 'Cloudflare cloaking is OFF — a domain cannot work through Cloudflare',
+        detail:
+          'No Cloudflare Tunnel / CDN configuration exists, so any Cloudflare-proxied hostname has no origin to serve traffic.',
+        fix: 'Enable Cloudflare Tunnel mode below (recommended) and Save & Sync.',
+      });
+    }
+
+    if (row?.mode === 'tunnel' && status.tunnelStatus !== 'healthy') {
+      findings.push({
+        code: '1033',
+        severity: 'error',
+        title: `Error 1033 — tunnel "${row.tunnelName}" has no healthy cloudflared connector`,
+        detail:
+          'The DNS CNAME points to <tunnel-id>.cfargotunnel.com but no connected cloudflared daemon serves that tunnel, so Cloudflare returns 1033 for the domain.',
+        fix:
+          'Save & Sync Cloudflare Stealth (the Panel now ships cloudflared and auto-starts it), then run `foxrouter restart` on the VPS.',
+      });
+    }
+
+    if (row?.mode === 'cdn_origin_lock') {
+      findings.push({
+        code: '1003',
+        severity: 'warning',
+        title: 'Orange-Cloud CDN mode requires a Cloudflare-proxied origin port',
+        detail:
+          'Cloudflare proxies only ports 80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096. Pointing the domain at the origin :3000 returns Error 1003 / 522.',
+        fix: 'Expose the panel on :8080 (or :443/:80) and keep the orange-cloud A record pointed at the VPS public IP.',
+      });
+      if (row.panelHostname && !row.zoneId) {
+        findings.push({
+          code: 'no-zone',
+          severity: 'error',
+          title: 'No Cloudflare Zone ID — proxied A records cannot be created',
+          detail: 'Domain traffic is therefore not routed through Cloudflare and raw-IP requests hit Error 1003.',
+          fix: 'Provide a Cloudflare API Token (Zone:Read + DNS:Edit) so the panel can create proxied A records automatically.',
+        });
+      }
+    }
+
+    if (row?.mode === 'tunnel' && status.tunnelStatus === 'healthy') {
+      findings.push({
+        code: 'ok',
+        severity: 'info',
+        title: 'Tunnel is healthy — the domain should load correctly',
+        detail: `cloudflared is connected (${status.connectedEdgePops.join(', ') || 'edge PoP pending'}) and ingress routes are synced.`,
+        fix: 'If you still see 1003, purge the browser DNS cache / Cloudflare cache and verify the record is an orange-cloud CNAME to cfargotunnel.com.',
+      });
+    }
+
+    return {
+      mode: row?.mode ?? 'off',
+      tunnelStatus: status.tunnelStatus,
+      hostnames: status.routes.map((r) => r.hostname),
+      cloudflareProxyPorts: [80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096],
+      findings,
+    };
+  });
+
   app.get<{ Querystring: { sshPort?: string } }>(
     '/api/cloudflare/firewall-script',
     { preHandler: requireAdmin },

@@ -264,6 +264,20 @@ export function LocationsAndLogsTab({
             />
           </div>
 
+          <div>
+            <label className="block text-slate-300 mb-1">Optional Upstream SOCKS5 Proxy (FxA Sign-In / Restricted Datacenter IP)</label>
+            <input
+              type="text"
+              value={bypass.upstreamSocks5 ?? ''}
+              onChange={(e) => setBypass({ ...bypass, upstreamSocks5: e.target.value })}
+              placeholder="socks5://user:pass@127.0.0.1:40000"
+              className="w-full rounded-xl border border-white/12 bg-black/40 px-3 py-2 font-mono-tabular text-white"
+            />
+            <p className="mt-1 text-[11px] text-slate-400">
+              Routes Mozilla FxA authentication &amp; Fastly challenges through an upstream SOCKS5 (e.g. WARP / residential proxy) if your VPS datacenter IP is rate-limited.
+            </p>
+          </div>
+
           <div className="flex gap-2">
             <button
               type="button"

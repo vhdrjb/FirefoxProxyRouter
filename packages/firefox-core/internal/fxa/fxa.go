@@ -31,8 +31,8 @@ const (
 	maxChallengeAttempts = 5
 
 	// fxaChallengeBudget bounds recovery after the first 406, including
-	// the fallback, solving, and the final retry.
-	fxaChallengeBudget = 90 * time.Second
+	// human CAPTCHA entry, solving, and the final retry.
+	fxaChallengeBudget = 6 * time.Minute
 
 	// verificationMethodEmail2FA tells FxA to deliver the sign-in
 	// confirmation as a code emailed to the account instead of the
@@ -58,6 +58,8 @@ type LoginResponse struct {
 	SessionToken       string `json:"sessionToken"`
 	UID                string `json:"uid"`
 	Verified           bool   `json:"verified"`
+	EmailVerified      *bool  `json:"emailVerified,omitempty"`
+	SessionVerified    *bool  `json:"sessionVerified,omitempty"`
 	AuthAt             int64  `json:"authAt"`
 	VerificationMethod string `json:"verificationMethod"`
 	VerificationReason string `json:"verificationReason"`
@@ -345,6 +347,45 @@ func fxaVerifySession(ctx context.Context, sessionToken, code string) error {
 	defer resp.Body.Close()
 
 	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return newFxaAPIError(resp.StatusCode, data)
+	}
+	return nil
+}
+
+// ResendSessionCode asks FxA to send (or re-send) the 6-digit verification
+// code email for an unverified session token:
+//   - For verified accounts with an unverified login session, FxA sends
+//     VerifyLoginCodeEmail derived from sessionToken.tokenVerificationId.
+//   - For newly registered accounts whose primary email is still unverified,
+//     FxA sends VerifyShortCodeEmail (6-digit code) instead of a clickable link!
+func ResendSessionCode(ctx context.Context, sessionToken string) error {
+	hawkID, hawkKey, err := deriveHawkCredentials(sessionToken, "sessionToken")
+	if err != nil {
+		return fmt.Errorf("deriving hawk credentials: %w", err)
+	}
+	const body = "{}"
+	resendURL := fxaAuthServer + "/session/resend_code"
+	resp, err := fxaDo(ctx, func() (*http.Request, error) {
+		authHeader, err := hawkHeader(http.MethodPost, resendURL, hawkID, hawkKey, body)
+		if err != nil {
+			return nil, fmt.Errorf("generating hawk header: %w", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, resendURL, strings.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("creating resend code request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", authHeader)
+		controlplane.ApplyFirefoxHeaders(req)
+		return req, nil
+	})
+	if err != nil {
+		return fmt.Errorf("resend code request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 	if resp.StatusCode != http.StatusOK {
 		return newFxaAPIError(resp.StatusCode, data)
 	}
