@@ -40,14 +40,6 @@ export type StreamTransport = z.infer<typeof StreamTransportSchema>;
 export const StreamSecuritySchema = z.enum(['none', 'tls', 'reality']);
 export type StreamSecurity = z.infer<typeof StreamSecuritySchema>;
 
-/** Cloudflare Tunnel HTTP reverse proxy supports HTTP-based multiplexed transports */
-export const CLOUDFLARE_TUNNEL_TRANSPORTS: readonly StreamTransport[] = [
-  'ws',
-  'xhttp',
-  'httpupgrade',
-  'grpc',
-] as const;
-
 export const NonWebPortModeSchema = z.enum([
   'strict_block',
   'direct_vps',
@@ -87,13 +79,6 @@ export const V2RayClientSchema = z.object({
 });
 export type V2RayClient = z.infer<typeof V2RayClientSchema>;
 
-export const InboundCloudflareExposureSchema = z.enum([
-  'off',
-  'tunnel',
-  'cdn',
-]);
-export type InboundCloudflareExposure = z.infer<typeof InboundCloudflareExposureSchema>;
-
 export const V2RayInboundSchema = z.object({
   id: z.number().int().positive(),
   remark: z.string().min(1),
@@ -111,8 +96,6 @@ export const V2RayInboundSchema = z.object({
   realityShortId: z.string().default(''),
   realityDest: z.string().default(''),
   targetPoolId: z.string().default('pool-default'),
-  cloudflareExposure: InboundCloudflareExposureSchema.default('off'),
-  cloudflareHostname: z.string().default(''),
   upBytes: z.number().int().nonnegative().default(0),
   downBytes: z.number().int().nonnegative().default(0),
   totalBytes: z.number().int().nonnegative().default(0),

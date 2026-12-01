@@ -16,7 +16,6 @@ import type { FirefoxCoreBridge } from '../bridges/firefox-core.bridge.js';
 import type { ThreeXUiBridge } from '../bridges/threexui.bridge.js';
 import type { DatabaseContext } from '../db/index.js';
 import {
-  cloudflareSettings,
   switchEvents,
   trafficRollups5m,
   trafficRollupsHourly,
@@ -165,12 +164,6 @@ export class TelemetryCollector extends EventEmitter {
           )
         : 0;
 
-    const cfRow = this.dbContext.db
-      .select()
-      .from(cloudflareSettings)
-      .where(eq(cloudflareSettings.id, 1))
-      .get();
-
     const poolSummary = this.computePoolCapacitySummary(accounts, now);
     const vpsHealth = this.readVpsHealth();
 
@@ -187,7 +180,6 @@ export class TelemetryCollector extends EventEmitter {
       exitCountryCode: activeAccount?.exitCountry ?? defaultPool?.selectedCountry ?? null,
       exitCity: activeAccount?.exitCity ?? null,
       exitLatencyMs: activeAccount?.lastLatencyMs ?? null,
-      cloudflareStealthActive: Boolean(cfRow && cfRow.mode !== 'off'),
       poolSummary,
       vpsHealth,
     };

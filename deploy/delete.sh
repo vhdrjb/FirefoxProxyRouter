@@ -27,6 +27,8 @@ set -euo pipefail
 APP_NAME="FirefoxProxyRouter"
 INSTALL_DIR="${FOXROUTER_INSTALL_DIR:-/opt/foxrouter}"
 SSH_PORT="${FOXROUTER_SSH_PORT:-22}"
+SSH_PORT_EXPLICIT="${FOXROUTER_SSH_PORT:+1}"
+SSH_PORT_EXPLICIT="${SSH_PORT_EXPLICIT:-0}"
 ASSUME_YES="${FOXROUTER_DELETE_YES:-0}"
 DRY_RUN="${FOXROUTER_DRY_RUN:-0}"
 KEEP_IMAGES="${FOXROUTER_KEEP_IMAGES:-0}"
@@ -95,6 +97,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ssh-port)
       SSH_PORT="$2"
+      SSH_PORT_EXPLICIT="1"
       shift 2
       ;;
     --keep-images)
@@ -120,6 +123,18 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$SSH_PORT_EXPLICIT" != "1" ]]; then
+  for env_file in "${INSTALL_DIR}/.env" "${INSTALL_DIR}/deploy/.env"; do
+    if [[ -f "$env_file" ]]; then
+      configured_port="$(sed -n 's/^FOXROUTER_SSH_PORT=//p' "$env_file" | tail -n 1)"
+      if [[ "$configured_port" =~ ^[0-9]{1,5}$ ]]; then
+        SSH_PORT="$configured_port"
+        break
+      fi
+    fi
+  done
+fi
 
 run() {
   if [[ "$DRY_RUN" == "1" ]]; then
@@ -190,7 +205,7 @@ fi
 section "Stopping & removing FoxRouter containers"
 
 if [[ -f "${INSTALL_DIR}/deploy/docker-compose.yml" ]] && command -v docker >/dev/null 2>&1; then
-  run_shell "cd '${INSTALL_DIR}' && docker compose -f deploy/docker-compose.yml --profile tunnel down --remove-orphans || true"
+  run_shell "cd '${INSTALL_DIR}' && docker compose -f deploy/docker-compose.yml down --remove-orphans || true"
 fi
 
 if command -v docker >/dev/null 2>&1; then

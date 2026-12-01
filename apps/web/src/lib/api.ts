@@ -370,7 +370,6 @@ class PanelApiClient {
     selectedInboundSourceIds: number[];
     targetPoolId: string;
     preserveSubscriptionPath: boolean;
-    autoWrapCompatibleInCloudflareTunnel: boolean;
   }): Promise<{
     ok: boolean;
     result: {
@@ -388,7 +387,7 @@ class PanelApiClient {
     });
   }
 
-  // Cloudflare Tunnel & Stealth
+  // Direct DNS-only Cloudflare records (A -> VPS public IPv4; proxy disabled).
   async getCloudflareStatus(): Promise<CloudflareConfig> {
     return this.request('/api/cloudflare/status');
   }
@@ -396,6 +395,7 @@ class PanelApiClient {
   async saveCloudflareConfig(payload: Record<string, unknown>): Promise<{
     ok: boolean;
     status: CloudflareConfig;
+    records: Array<{ name: string; type: 'A'; content: string; proxied: false }>;
   }> {
     return this.request('/api/cloudflare/config', {
       method: 'PUT',
@@ -403,26 +403,19 @@ class PanelApiClient {
     });
   }
 
-  async runStealthCheck(vpsPublicIp?: string): Promise<{
-    verified: boolean;
-    hostnameChecked: string;
-    resolvedIps: string[];
-    cloudflareAnycastDetected: boolean;
-    vpsPublicIpExposed: boolean;
-    message: string;
-  }> {
-    return this.request('/api/cloudflare/stealth-check', {
+  async verifyCloudflareToken(apiToken: string): Promise<{ valid: boolean; status: string }> {
+    return this.request('/api/cloudflare/verify-token', {
       method: 'POST',
-      body: JSON.stringify({ vpsPublicIp }),
+      body: JSON.stringify({ apiToken }),
     });
   }
 
   async getDomainDiagnostics(): Promise<{
     mode: string;
-    tunnelStatus: string;
-    hostnames: string[];
-    cloudflareProxyPorts: number[];
-    readiness?: { readyConnections: number; external: boolean; originPort: number };
+    panelHostname: string;
+    publicIp: string;
+    panelPort: number;
+    dnsOnly: true;
     findings: Array<{
       code: string;
       severity: 'error' | 'warning' | 'info';
@@ -432,25 +425,6 @@ class PanelApiClient {
     }>;
   }> {
     return this.request('/api/cloudflare/domain-diagnostics');
-  }
-
-  /** Re-attaches the saved Cloudflare Tunnel connector (fixes Error 1033). */
-  async restartTunnelConnector(): Promise<{
-    ok: boolean;
-    status: CloudflareConfig;
-    readiness: { readyConnections: number; external: boolean; originPort: number };
-  }> {
-    return this.request('/api/cloudflare/tunnel/restart', { method: 'POST', body: '{}' });
-  }
-
-  async getFirewallScript(sshPort = 22, resetExistingRules = false): Promise<string> {
-    const headers = new Headers();
-    if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
-    const res = await fetch(
-      `/api/cloudflare/firewall-script?sshPort=${sshPort}${resetExistingRules ? '&reset=1' : ''}`,
-      { credentials: 'include', headers },
-    );
-    return res.text();
   }
 
   // Network Bypass & Logs

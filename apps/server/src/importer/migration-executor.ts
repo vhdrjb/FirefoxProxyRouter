@@ -12,10 +12,7 @@ import type { DatabaseContext, SettingsRepository } from '../db/index.js';
 import { migrationRuns, proxyPools, systemSettings } from '../db/schema.js';
 import { compileXrayRoutingTemplate } from '../engine/xray-routing-compiler.js';
 import { decryptSecret } from '../security/vault.js';
-import {
-  buildMigrationReadinessPreview,
-  classifyInboundCloudflareCompatibility,
-} from './readiness-analyzer.js';
+import { buildMigrationReadinessPreview } from './readiness-analyzer.js';
 import { ParsedXuiDatabase, parseXuiSqliteBuffer } from './xui-sqlite-parser.js';
 
 interface CachedMigrationPreview {
@@ -88,7 +85,6 @@ export class XuiMigrationExecutor {
   async executeMigration(
     input: ExecuteMigrationInput,
     uploadedCerts: UploadedTlsCertificatePair[] = [],
-    cloudflareRootDomain = '',
   ): Promise<MigrationExecutionResult> {
     const cached = this.previewCache.get(input.previewId);
     if (!cached) {
@@ -186,18 +182,6 @@ export class XuiMigrationExecutor {
         }
       }
 
-      const compat = classifyInboundCloudflareCompatibility(srcInbound);
-      const wrapInTunnel =
-        input.autoWrapCompatibleInCloudflareTunnel &&
-        compat.badge === 'tunnel_compatible' &&
-        cloudflareRootDomain.trim().length > 0;
-
-      const cfHostname = wrapInTunnel
-        ? `in-${finalPort}.${cloudflareRootDomain.trim()}`
-        : srcInbound.sni && wrapInTunnel
-          ? srcInbound.sni
-          : '';
-
       const remappedClients = srcInbound.clients.map((c) => ({
         ...c,
         inboundId: targetId,
@@ -214,11 +198,8 @@ export class XuiMigrationExecutor {
         id: targetId,
         port: finalPort,
         tag: finalTag,
-        listen: wrapInTunnel ? '127.0.0.1' : srcInbound.listen,
-        security: wrapInTunnel ? 'none' : srcInbound.security,
+        listen: srcInbound.listen === '127.0.0.1' ? '0.0.0.0' : srcInbound.listen,
         targetPoolId: input.targetPoolId || 'pool-default',
-        cloudflareExposure: wrapInTunnel ? 'tunnel' : 'off',
-        cloudflareHostname: cfHostname,
         clients: remappedClients,
         rawStreamSettingsJson,
       };
@@ -239,8 +220,6 @@ export class XuiMigrationExecutor {
             realityShortId: hydratedInbound.realityShortId,
             realityDest: hydratedInbound.realityDest,
             targetPoolId: hydratedInbound.targetPoolId,
-            cloudflareExposure: hydratedInbound.cloudflareExposure,
-            cloudflareHostname: hydratedInbound.cloudflareHostname,
             totalBytes: hydratedInbound.totalBytes,
             expiryTime: hydratedInbound.expiryTime,
             enable: hydratedInbound.enable,

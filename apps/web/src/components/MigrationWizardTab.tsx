@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { MigrationMode, ProxyPool, XuiMigrationPreview } from '@foxrouter/shared';
 import { api, formatBytes } from '../lib/api.js';
-import { GlassCard, StatusPill } from './Primitives.js';
+import { GlassCard } from './Primitives.js';
 
 export function MigrationWizardTab({
   onNotify,
@@ -23,7 +23,6 @@ export function MigrationWizardTab({
   const [mode, setMode] = useState<MigrationMode>('merge');
   const [targetPoolId, setTargetPoolId] = useState('pool-default');
   const [preserveSubPath, setPreserveSubPath] = useState(true);
-  const [autoWrapCf, setAutoWrapCf] = useState(false);
   const [pools, setPools] = useState<ProxyPool[]>([]);
   const [scanning, setScanning] = useState(false);
   const [executing, setExecuting] = useState(false);
@@ -68,7 +67,6 @@ export function MigrationWizardTab({
         selectedInboundSourceIds: selectedIds,
         targetPoolId,
         preserveSubscriptionPath: preserveSubPath,
-        autoWrapCompatibleInCloudflareTunnel: autoWrapCf,
       });
       setCompletedSummary(res.result);
       setPreview(null);
@@ -154,15 +152,6 @@ export function MigrationWizardTab({
                 SubPath: {preview.subscriptionConfig.subPath}
               </div>
             </GlassCard>
-            <GlassCard>
-              <div className="text-xs text-slate-400">CF Tunnel Ready</div>
-              <div className="mt-1 text-xl font-bold text-emerald-300 font-mono-tabular">
-                {preview.tunnelCompatibleCount} / {preview.totalInbounds}
-              </div>
-              <div className="mt-1 text-xs text-slate-400">
-                WS / XHTTP / HTTPUpgrade / gRPC
-              </div>
-            </GlassCard>
           </div>
 
           {preview.warnings.length > 0 && (
@@ -218,20 +207,9 @@ export function MigrationWizardTab({
                           <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] font-mono-tabular uppercase text-orange-300">
                             {inb.protocol} · {inb.transport} · :{inb.port}
                           </span>
-                          <StatusPill
-                            tone={
-                              inb.tunnelCompatibility === 'tunnel_compatible'
-                                ? 'emerald'
-                                : 'amber'
-                            }
-                          >
-                            {inb.tunnelCompatibility === 'tunnel_compatible'
-                              ? 'Cloudflare Tunnel Ready'
-                              : 'Direct / DNS-Only'}
-                          </StatusPill>
                         </div>
                         <div className="mt-1 text-xs text-slate-400">
-                          {inb.preserveKeysSummary} · {inb.tunnelCompatibilityReason}
+                          {inb.preserveKeysSummary}
                         </div>
                       </div>
                     </div>
@@ -276,15 +254,6 @@ export function MigrationWizardTab({
                   />
                   Preserve legacy SubPath ({preview.subscriptionConfig.subPath})
                 </label>
-                <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoWrapCf}
-                    onChange={(e) => setAutoWrapCf(e.target.checked)}
-                    className="accent-emerald-500"
-                  />
-                  Auto-wrap compatible inbounds in CF Tunnel
-                </label>
               </div>
             </div>
 
@@ -327,7 +296,7 @@ export function MigrationWizardTab({
               <div className="flex items-center gap-2 text-cyan-200 pt-1">
                 <ShieldCheck className="h-4 w-4 text-cyan-400" />
                 <span>
-                  Point your domain DNS / Cloudflare Tunnel to this Ubuntu server — existing client apps connect immediately without updating configs!
+                  Point a DNS-only A record at this server's public IP — existing client apps connect without changing their server address.
                 </span>
               </div>
             </div>

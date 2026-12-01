@@ -181,7 +181,7 @@ function SortableAccountCard({
         </div>
       </div>
 
-      {/* 50 GiB Quota Bar with 94% Soft Threshold Marker */}
+      {/* 50 GiB quota bar with the configured proactive threshold marker */}
       <div className="mt-3.5">
         <div className="mb-1 flex items-center justify-between text-xs font-mono-tabular">
           <span className="text-slate-300">
@@ -827,7 +827,7 @@ export function AccountChainTab({
                     key={acc.id}
                     account={acc}
                     index={idx}
-                    thresholdPct={policy?.thresholdPercent ?? 94}
+                    thresholdPct={policy?.thresholdPercent ?? 100}
                     privacyMask={privacyMask}
                     onActivate={(id) => void handleActivateNow(id)}
                     onRefresh={(id) =>
@@ -864,7 +864,7 @@ export function AccountChainTab({
               <div className="space-y-4 text-xs">
                 <div>
                   <div className="flex justify-between text-slate-300 mb-1.5">
-                    <span>Soft Quota Switch Threshold</span>
+                    <span>Soft Quota Switch Threshold (proactive strategies only)</span>
                     <span className="font-mono-tabular font-bold text-orange-300">
                       {policy.thresholdPercent}% ({((50 * policy.thresholdPercent) / 100).toFixed(1)}{' '}
                       GiB)
@@ -873,7 +873,7 @@ export function AccountChainTab({
                   <input
                     type="range"
                     min={60}
-                    max={99}
+                    max={100}
                     value={policy.thresholdPercent}
                     onChange={(e) =>
                       setPolicy({ ...policy, thresholdPercent: Number(e.target.value) })
@@ -888,6 +888,11 @@ export function AccountChainTab({
                   <label className="block text-slate-300 mb-1.5">Rotation Strategy</label>
                   <div className="space-y-2">
                     {[
+                      {
+                        id: 'capacity_only',
+                        title: 'Capacity Exhausted Only',
+                        desc: 'Keep using the active account until its quota reaches 100%, then switch to the next account.',
+                      },
                       {
                         id: 'waterfall',
                         title: 'Priority Waterfall (#1 → #2 → #3)',

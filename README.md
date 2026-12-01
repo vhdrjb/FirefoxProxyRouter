@@ -2,20 +2,20 @@
 
 # 🦊 FirefoxProxyRouter (`FoxRouter Aurora`)
 
-**Turn multiple 50 GiB Mozilla Firefox VPN accounts into a zero-drop, high-speed Ubuntu VPS Proxy Router — powered by a 100% TUN-free Go Core, full `3x-ui` V2Ray multi-protocol engine, zero-reconfig `x-ui.db` SQLite migration, and Cloudflare Tunnel VPS IP cloaking.**
+**Turn multiple 50 GiB Mozilla Firefox VPN accounts into a zero-drop, high-speed Ubuntu VPS Proxy Router — powered by a 100% TUN-free Go Core, full `3x-ui` V2Ray multi-protocol engine, zero-reconfig `x-ui.db` SQLite migration, and direct DNS-only domain access to the VPS public IP.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-orange.svg)](./LICENSE)
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20LTS-E95420?logo=ubuntu&logoColor=white)](./deploy/install.sh)
 [![Go](https://img.shields.io/badge/Go-1.24%20TUN--Free%20Core-00ADD8?logo=go&logoColor=white)](./packages/firefox-core)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8%20Strict-3178C6?logo=typescript&logoColor=white)](./apps/server)
 [![React](https://img.shields.io/badge/React%2019-Aurora%20Web%20Panel-61DAFB?logo=react&logoColor=black)](./apps/web)
-[![Cloudflare Tunnel](https://img.shields.io/badge/Stealth-Cloudflare%20Tunnel%20Ready-F38020?logo=cloudflare&logoColor=white)](#%EF%B8%8F-cloudflare-tunnel--vps-ip-cloaking)
+[![Direct DNS](https://img.shields.io/badge/Domain-Direct%20DNS%20to%20VPS-F38020?logo=cloudflare&logoColor=white)](#-direct-domain-dns)
 
 [Why FoxRouter?](#-why-firefoxproxyrouter) •
 [Architecture](#-system-architecture) •
 [1-Minute Ubuntu Install](#-1-minute-ubuntu-2204--2404-install) •
 [Zero-Reconfig `3x-ui` Migration](#-zero-reconfig-3x-ui-x-uidb-migration) •
-[Cloudflare Stealth](#%EF%B8%8F-cloudflare-tunnel--vps-ip-cloaking) •
+[Direct Domain DNS](#-direct-domain-dns) •
 [Protocol Matrix](#-protocol--transport-matrix) •
 [Development](#-local-development--testing)
 
@@ -29,10 +29,10 @@ Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy
 
 **`FirefoxProxyRouter` solves every piece of this puzzle in one cohesive Ubuntu appliance:**
 
-- 🔒 **Zero-TUN Host Route Safety (`packages/firefox-core`)** — Custom static Go daemon (`CGO_ENABLED=0`, `cap_drop: ["ALL"]`, unprivileged `UID 10001`) with **100% of TUN, netlink, WFP, and OS-routing code stripped out**. Listens strictly on authenticated loopback SOCKS5/HTTP ports (`127.0.0.1:10810..10899`), mathematically guaranteeing your Ubuntu SSH, `cloudflared`, and incoming V2Ray sockets are never hijacked.
-- 🔄 **Zero-Drop Wise Account Switcher** — Chain `N` × 50 GiB Firefox accounts (`10 accounts = 500 GiB/mo`). Automatically hot-swaps upstream Fastly `UpdateToken` credentials at a configurable soft threshold (default **94% = 47.0 GiB**) in `<25 ms` **without dropping active TCP/UDP streams**.
+- 🔒 **Zero-TUN Host Route Safety (`packages/firefox-core`)** — Custom static Go daemon (`CGO_ENABLED=0`, `cap_drop: ["ALL"]`, unprivileged `UID 10001`) with **100% of TUN, netlink, WFP, and OS-routing code stripped out**. Listens strictly on authenticated loopback SOCKS5/HTTP ports (`127.0.0.1:10810..10899`), mathematically guaranteeing your Ubuntu SSH and incoming V2Ray sockets are never hijacked.
+- 🔄 **Zero-Drop Wise Account Switcher** — Chain `N` × 50 GiB Firefox accounts (`10 accounts = 500 GiB/mo`). By default, hot-swaps upstream Fastly `UpdateToken` credentials only when an account reaches its quota; proactive soft-threshold rotation is optional, and stream switching is designed to avoid dropping active TCP/UDP streams.
 - 📦 **Drop-In `3x-ui` (`x-ui.db`) Zero-Reconfig Migration** — Upload an existing `/etc/x-ui/x-ui.db` (**v2.x** or **v3.x**) from another server. Preserves every inbound port, protocol, UUID/password, REALITY keypair, `subId`, custom subscription path, `expiryTime`, and byte-exact `up`/`down` traffic counter — **your existing users connect immediately without changing a single client config**.
-- 🛡️ **Cloudflare Tunnel (`cloudflared`) Public IP Cloaking** — Expose `WS`, `XHTTP` (SplitHTTP), `HTTPUpgrade`, and `gRPC` V2Ray inbounds through outbound QUIC Cloudflare Tunnels so your Ubuntu VPS has **zero open public proxy ports** and its origin IP is 100% hidden behind Cloudflare Anycast (`AS13335`).
+- 🌐 **Direct DNS Domain Access** — Point DNS-only `A` records directly at the VPS public IPv4. Client links use the real VPS hostname/IP and inbound port; the VPS IP is intentionally public, and no Tunnel, orange-cloud proxy, or stealth layer is used.
 - 🧪 **Live Destination Connection Tester** — Built-in diagnostic probe inside the web panel to test any URL, domain, IP, or `host:port` through any Firefox SOCKS5 pool, inspecting SSRF bogon rules, Xray port routing, TLS 1.3 negotiation, exit IP/country, and hop-by-hop latency.
 - 🎨 **Aurora Real-Time Web Control Center** — React 19 + Tailwind CSS v4 + Framer Motion + Recharts glassmorphic dashboard with live animated packet-flow topology, drag-and-drop account chains, QR codes, and real-time SSE telemetry.
 
@@ -45,13 +45,13 @@ Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy
   │  Client Apps: v2rayNG · Shadowrocket · Streisand · Hiddify · Mihomo · WG     │
   └──────────────────────────────────────┬───────────────────────────────────────┘
                                          │
-          Outer TLS 1.3 :443 (Anycast)   │   or Direct REALITY / HY2 / AmneziaWG
+          DNS-only A record -> VPS public IPv4 (no Tunnel / no orange-cloud proxy)
+                                         │
                                          ▼
   ┌──────────────────────────────────────────────┐
-  │ Cloudflare Tunnel (`cloudflared` QUIC Edge)  │  ◄── 0 Open Public VPS Ports!
+  │ VPS Panel + Direct V2Ray Inbound Ports       │
   └──────────────────────┬───────────────────────┘
-                         │ 127.0.0.1:24080..24099 (Shared Container Loopback)
-                         ▼
+                         │
   ┌──────────────────────────────────────────────────────────────────────────────┐
   │ Headless `3x-ui` + `Xray-core` Multi-Protocol Engine                         │
   │  ├─ Rule #1: SSRF & Private/Loopback Bogon Guard (`geoip:private` ──► drop)  │
@@ -64,7 +64,7 @@ Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy
   │ Custom Go `foxrouter-core` (`packages/firefox-core` — Zero TUN, UID 10001)   │
   │  ├─ uTLS Firefox 160 Fingerprint + DoH ECH + ClientHello DPI Fragmentation   │
   │  ├─ Multi-Pool Country Pinning (e.g. :10810 Auto, :10811 DE, :10812 US)      │
-  │  └─ Wise-Switcher (`Waterfall` | `Earliest Reset` | `Balanced` @ 94% Quota)  │
+  │  └─ Wise-Switcher (`Capacity Exhausted` | `Waterfall` | `Earliest Reset` | `Balanced`) │
   └──────────────────────────────────────┬───────────────────────────────────────┘
                                          │ Multiplexed HTTP/2 & HTTP/3 CONNECT
                                          ▼
@@ -95,46 +95,45 @@ cd /opt/foxrouter
 sudo bash deploy/install.sh
 ```
 
-**Non-interactive CLI install with automatic Cloudflare Subdomain + Tunnel creation:**
+**Install with direct VPS access (default):**
 
 ```bash
-sudo bash deploy/install.sh \
-  --cf-api-token "<CLOUDFLARE_API_TOKEN>" \
-  --cf-domain "yourdomain.com" \
-  --cf-panel-subdomain "panel" \
-  --cf-sub-subdomain "sub"
+sudo bash deploy/install.sh --firewall-profile standard --panel-port 3000 --ssh-port 22
 ```
 
-**Or expose the Panel directly on your VPS Public IP / Domain (`0.0.0.0:3000`):**
+The installer runs the panel and 3x-ui/Xray on the VPS host network so provisioned inbound ports can be reached directly, then configures UFW. It preserves SSH port 22 by default; pass your actual SSH port with `--ssh-port` if changed. Open `http://<VPS_PUBLIC_IP>:3000` after installation. Do not expose the panel port to Cloudflare proxying; this setup uses DNS-only records and direct browser access.
+
+### Point a domain directly at the VPS
+
+Create a Cloudflare DNS-only (`proxied: false`, grey-cloud) **A** record pointing to the VPS public IPv4. The web panel's **Cloudflare / DNS** tab can sync DNS-only records when given an API token with Zone:Read and DNS:Edit permissions. CLI alternative:
 
 ```bash
-sudo bash deploy/install.sh --firewall-profile standard --panel-port 3000
+sudo foxrouter cloudflare-dns \
+  --domain "yourdomain.com" \
+  --panel-hostname "panel.yourdomain.com" \
+  --sub-hostname "sub.yourdomain.com"
 ```
+
+The CLI prompts for the token without echoing it. Direct-DNS mode exposes the VPS IP by design; use an HTTPS reverse proxy you operate separately if the panel needs TLS. Do not point the domain at a Tunnel hostname.
 
 ### What `install.sh` Configures Automatically
-1. **Kernel Network Tuning (`99-foxrouter-bbr.conf`)**: Enables **TCP BBR** + `fq` qdisc and expands UDP socket buffers (`rmem_max` / `wmem_max` = `32 MiB`) for high-throughput `cloudflared` QUIC, Hysteria2, and HTTP/3 sessions.
-2. **Cryptographic Vault Bootstrap**: Generates 256-bit random keys for `FOXROUTER_MASTER_KEY` (AES-256-GCM at-rest secret vault), `FOXROUTER_INTERNAL_TOKEN`, `FOXROUTER_SOCKS_PASSWORD`, and initial admin credentials.
-3. **Automatic Cloudflare Subdomain & Tunnel Provisioning**: When given a Cloudflare API Token (`Zone:Read`, `DNS:Edit`, `Cloudflare Tunnel:Edit`) and your domain, automatically discovers your `Zone ID` & `Account ID`, creates/reuses a named Cloudflare Tunnel, creates proxied `CNAME` records (`panel.<domain>`, `sub.<domain>`), and launches `cloudflared`.
-4. **Restricted-Network Auto-Fallback**: Automatically falls back to Ubuntu APT `docker.io` + `docker-compose-v2` and Docker Hub registry mirrors if `get.docker.com` or `registry-1.docker.io` return `403 Forbidden`.
-5. **UFW Stealth Firewall Profiles**:
-   - **`tunnel` *(Default — Maximum Stealth)***: Binds the web panel & inbounds strictly to `127.0.0.1`. Opens **only SSH** on UFW — zero open proxy/panel ports on the public internet.
-   - **`cdn_origin_lock`**: Restricts inbound TCP `:443` strictly to official Cloudflare `AS13335` IPv4/IPv6 CIDR blocks so IP scanners (`Censys` / `Shodan`) cannot discover your origin server.
-   - **`standard`**: Binds the panel to `0.0.0.0:<port>` and opens the panel & V2Ray ports for direct Public IP / Domain access while keeping `foxrouter-core` (`:10810`, `:10820`) strictly on loopback.
+1. **Kernel Network Tuning**: Enables TCP BBR and `fq` qdisc with expanded UDP socket buffers.
+2. **Cryptographic Vault Bootstrap**: Generates random keys for the AES-256-GCM vault, internal authentication, SOCKS password, and initial admin credentials.
+3. **Direct VPS firewall**: Opens the selected panel port, HTTP/HTTPS and UDP 443 by default; SSH is explicitly allowed before UFW is enabled. Open any additional custom inbound ports with UFW as needed; FoxRouter's firewall setup preserves existing custom allow rules and does not reset UFW. No Cloudflare CIDR allowlists or Tunnel services are installed.
+4. **Restricted-Network Auto-Fallback**: Falls back to Ubuntu Docker packages and registry mirrors if upstream install endpoints are unavailable.
 
 ### `foxrouter` Server Management CLI
 
 ```bash
-sudo foxrouter                        # Launch interactive Ubuntu operator TUI
-sudo foxrouter status                 # Container health, loopback sockets & API status
-sudo foxrouter credentials            # Display public/Cloudflare/local panel URLs & credentials
-sudo foxrouter cloudflare-auto        # Auto-create Cloudflare subdomain + Tunnel & connect panel
-sudo foxrouter expose-public          # Open panel on VPS Public IP / Domain (0.0.0.0)
-sudo foxrouter expose-local           # Lock panel back to 127.0.0.1 stealth mode
+sudo foxrouter                        # Interactive operator menu
+sudo foxrouter status                 # Container health and API status
+sudo foxrouter credentials            # Panel URL and admin credentials
+sudo foxrouter cloudflare-dns         # Sync DNS-only A records to the VPS public IPv4
+sudo foxrouter firewall-mode standard # Direct VPS profile (SSH preserved)
 sudo foxrouter logs                   # Tail unified service logs
 sudo foxrouter reset-password         # Rotate panel admin password
 sudo foxrouter backup                 # Snapshot SQLite DBs, certs & Firefox tokens
-sudo foxrouter tunnel-start           # (Re)start the cloudflared connector & wait for /ready (fixes 1033)
-sudo foxrouter delete --yes           # COMPLETELY remove FoxRouter (SSH is always preserved)
+sudo foxrouter delete --yes           # Remove FoxRouter (SSH is preserved)
 ```
 
 ### 🗑️ Complete Delete / Uninstall
@@ -142,12 +141,12 @@ sudo foxrouter delete --yes           # COMPLETELY remove FoxRouter (SSH is alwa
 Three equivalent entry points, all delegating to `deploy/delete.sh`:
 
 ```bash
-sudo bash deploy/install.sh --delete            # or --uninstall / --purge (interactive menu option 5)
+sudo bash deploy/install.sh --delete            # or --uninstall / --purge
 sudo bash deploy/delete.sh --dry-run            # preview every step without changing anything
 sudo foxrouter delete --yes                     # CLI (also `foxrouter uninstall --purge --yes`)
 ```
 
-It removes **containers** (`foxrouter-panel`, `foxrouter-firefox-core`, `foxrouter-xui`, `foxrouter-cloudflared`), **named volumes** (`panel_data`, `firefox_core_data`, `xui_db`, `xui_certs`), **built images**, `/opt/foxrouter`, `/usr/local/bin/foxrouter`, `/etc/sysctl.d/99-foxrouter-bbr.conf`, and **FoxRouter UFW rules** — while re-asserting `ufw allow <SSH_PORT>/tcp` before and after cleanup so SSH is never lost.
+It removes **containers** (`foxrouter-panel`, `foxrouter-firefox-core`, `foxrouter-xui`, legacy `foxrouter-cloudflared`), **named volumes** (`panel_data`, `firefox_core_data`, `xui_db`, `xui_certs`), **built images**, `/opt/foxrouter`, `/usr/local/bin/foxrouter`, `/etc/sysctl.d/99-foxrouter-bbr.conf`, and **FoxRouter UFW rules** — while re-asserting `ufw allow <SSH_PORT>/tcp` before and after cleanup so SSH is never lost.
 
 | Flag | Effect |
 | :--- | :--- |
@@ -180,7 +179,7 @@ Any account that is mid-sign-in — `starting`, `email_code`, `totp`, `unblock_c
 - **Cancel / Dismiss** — `DELETE /api/accounts/signin/:sessionId` or `DELETE /api/accounts/bulk/:id`.
 
 ### Three Rotation Strategies
-- **Priority Waterfall *(Default)***: Routes through your top-priority account until it reaches **94%** (`47.0 GiB`), then hot-swaps to `#2 → #3 → #N` with drag-and-drop ordering.
+- **Capacity Exhausted Only *(Default)***: Keeps using the active account until its full quota is exhausted, then hot-swaps to the next healthy account. Select **Priority Waterfall** for proactive soft-threshold switching and drag-and-drop priority order.
 - **Earliest Monthly Reset First**: Prioritizes healthy accounts whose 30-day Mozilla billing reset timestamp is closest so expiring quota is never wasted.
 - **Balanced Load Slicing**: Rotates across healthy accounts in 1 GiB / 30-minute slices to distribute bandwidth evenly across your pool.
 - **Last-Standing 100% Override & Auto-Heal**: If every standby account is exhausted, the last healthy account automatically overrides the soft threshold up to 100% rather than blackholing users, and exhausted accounts auto-recover the moment their monthly reset arrives.
@@ -196,44 +195,19 @@ Moving from an existing `3x-ui` server? You **never** need to issue new links or
 3. Inspect the **Pre-Flight Readiness Matrix**:
    - Total inbounds, clients, preserved `up`/`down` traffic counters, `expiryTime`, and custom `subURI` / `subPath`.
    - Missing TLS certificate path mapper (e.g. `/root/cert/...`) and port collision detector.
-   - Automatic Cloudflare Tunnel compatibility classification per inbound.
+   - Inbound ports and direct connection requirements.
 4. Select **Smart Merge** or **1:1 Clean Mirror**, choose your target Firefox Pool, and click **Execute Zero-Reconfig Import** (an automatic rollback snapshot is created before applying).
-5. Switch your domain DNS or attach your Cloudflare Tunnel — every existing `v2rayNG`, `Shadowrocket`, `Streisand`, `Hiddify`, and `Clash Meta` user reconnects seamlessly.
+5. Point DNS-only A records to the VPS public IP. Existing client profiles retain their inbound settings; direct links use the configured public host and port.
 
 ---
 
-## 🛡️ Cloudflare Tunnel & VPS IP Cloaking
+## 🌐 Direct Domain DNS
 
-| Transport / Protocol | Cloudflare Tunnel (`cloudflared`) | Cloudflare CDN Proxy (Orange Cloud) | Direct VPS / DNS-Only |
-| :--- | :---: | :---: | :---: |
-| **`VLESS` / `VMess` / `Trojan` + WebSocket (`WS`)** | ✅ **Supported (0 Open Ports)** | ✅ Supported | ✅ Supported |
-| **`VLESS` + `XHTTP` (SplitHTTP)** | ✅ **Supported (0 Open Ports)** | ✅ Supported | ✅ Supported |
-| **`VLESS` / `VMess` / `Trojan` + `HTTPUpgrade`** | ✅ **Supported (0 Open Ports)** | ✅ Supported | ✅ Supported |
-| **`VLESS` / `VMess` / `Trojan` + `gRPC`** | ✅ **Supported (`http2Origin`)** | ✅ Supported | ✅ Supported |
-| **`VLESS` + `XTLS-Vision-REALITY`** | ⚠️ Direct Required (Custom TLS) | ⚠️ DNS-Only | ✅ **Supported** |
-| **`Hysteria2` / `TUIC v5` (QUIC UDP)** | ⚠️ Direct Required (Raw UDP) | ⚠️ DNS-Only / Spectrum | ✅ **Supported** |
-| **`WireGuard` / `AmneziaWG` / `Shadowsocks` / `MTProto`** | ⚠️ Direct Required | ⚠️ DNS-Only | ✅ **Supported** |
+FoxRouter no longer provides or runs Cloudflare Tunnel or Cloudflare proxying. For domain access, create DNS-only `A` records for your panel and subscription hostnames that point directly to the VPS public IPv4. Keep the Cloudflare proxy disabled (grey cloud). FoxRouter can sync these records using a Cloudflare API token with Zone:Read and DNS:Edit permissions.
 
-When an inbound is exposed via **Cloudflare Tunnel**, FoxRouter automatically:
-- Binds the internal Xray inbound to `127.0.0.1` HTTP loopback and provisions the Cloudflare Tunnel ingress + proxied `CNAME` via the Cloudflare v4 API.
-- Rewrites all client share URIs, QR codes, Base64 subscriptions, and Clash/Mihomo YAML profiles to external `TLS :443` (`security=tls&sni=sub.yourdomain.com&alpn=h2,http/1.1&fp=firefox`).
-- Multiplies subscription links across your configured **Clean Cloudflare Anycast IPs** for maximum ISP resilience.
+The **Cloudflare / DNS** panel displays the detected VPS IPv4, hostname configuration, API token status, and domain diagnostics. The direct-DNS setup intentionally exposes the VPS address. Configure firewall rules for the services you actually need, preserve SSH access, and use a separately managed TLS reverse proxy if encrypted browser access to the panel is required. Do not use port 3000 as a Cloudflare-proxied origin and do not configure a Tunnel target.
 
-### Domain works on IP but shows Cloudflare Error `1003` / `1033`?
-
-`1003 — Direct IP access not allowed` means Cloudflare received a request whose `Host` is a raw IP (or a hostname with **no proxied DNS record**), and `1033` means the domain's proxied `CNAME` points at `<tunnel-id>.cfargotunnel.com` while **no healthy `cloudflared` connector** is attached to that tunnel. FoxRouter now handles both automatically:
-
-| Symptom | Root cause | Automatic fix |
-| :--- | :--- | :--- |
-| Domain → `1003`, `http://<IP>:3000` works | DNS record is DNS-only (grey cloud) / points at the VPS IP without the orange cloud, so the browser falls back to raw-IP requests | **Save & Sync** deletes conflicting `A`/`AAAA`/`TXT` records on the hostname and creates a **proxied** record. In `cdn_origin_lock` mode it creates a **proxied `A` record (orange cloud) → VPS public IP**. |
-| Domain → `1033`, tunnel silently offline | Proxied `CNAME` exists but **no connector** is attached to the tunnel (`/ready` reports 0 connections) | The panel image **guarantees `cloudflared`** (build fails fast, `.deb` fallback), re-attaches the saved tunnel on boot, and detects an already-healthy `foxrouter-cloudflared` container on `127.0.0.1:20241/ready` (no double-spawn). One click in the UI — **Start / Restart Tunnel Connector** — or `sudo foxrouter tunnel-start` on the VPS. |
-| Domain → `502` (gateway) | A connector **is** attached but the origin it proxies is unreachable — published-port vs in-container port mismatch, or the panel isn't healthy yet | Ingress targets the **in-container** port (`3000`) by default, which is correct because the connector shares the panel's netns even when published on `8080`. If cloudflared runs on the **HOST**, set `FOXROUTER_TUNNEL_ORIGIN_PORT` to the published port. |
-| Turning UFW on makes the domain break | UFW is not the cause: `cloudflared` is **egress-only**, so `default deny incoming` cannot block it | Tunnel-mode firewall script now only opens SSH and **never runs `ufw --force reset`**; the diagnostic card reports live `/ready` connections instead of guessing. |
-| Domain on a CDN (orange cloud) returns `1003`/`522` | Origin served on a port Cloudflare **does not proxy** (e.g. `:3000`) | Cloudflare proxies only `80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096`. Use `--panel-port 8080` (installer now defaults CDN mode to `8080`) or `sudo foxrouter expose-public <domain> 8080`. |
-
-The **Cloudflare** tab now shows a live **Domain Troubleshooting (Error 1003 / 1033 / 502)** card driven by `GET /api/cloudflare/domain-diagnostics`. It lists each detected misconfiguration with its exact fix, shows a **`Tunnel ready · N conns (origin :3000)`** pill from `127.0.0.1:20241/ready`, and offers **Start / Restart Tunnel Connector** (`POST /api/cloudflare/tunnel/restart`) so a dead connector can be revived without SSH.
-
-Note: **enabling UFW can never cause Error 1033 or 502** — the connector is egress-only. 1033 means "no connector attached"; 502 means "connector attached, origin unreachable".
+Client links are generated from the public host and each inbound's actual listening port. The production stack shares the host network namespace so direct inbound listeners can bind on the VPS; UFW blocks ports unless allowed. Allow each inbound's configured TCP/UDP port (for example, `sudo ufw allow 8443/tcp`) and preserve your SSH port (22 by default). REALITY, UDP-based protocols, and other transports connect directly to those VPS ports; DNS itself does not proxy or cloak connections.
 
 ---
 
@@ -255,7 +229,7 @@ Mozilla's Fastly proxy relays strictly forward web ports (`TCP 80, 443, 8080, 84
 FirefoxProxyRouter/
 ├── apps/
 │   ├── server/                 # Fastify 5 TypeScript control plane, SQLite/Drizzle vault,
-│   │                           # Wise-Switcher, Xray compiler, x-ui.db parser & CF Tunnel API
+│   │                           # Wise-Switcher, Xray compiler, x-ui.db parser & DNS API
 │   └── web/                    # React 19 + Tailwind v4 + Framer Motion + Recharts SPA
 ├── packages/
 │   ├── firefox-core/           # Custom 100% TUN-free Go Firefox VPN multi-port SOCKS5 daemon
@@ -263,8 +237,8 @@ FirefoxProxyRouter/
 ├── deploy/
 │   ├── Dockerfile.firefox-core # Static Go container (UID 10001, cap_drop: ALL, zero TUN)
 │   ├── Dockerfile.panel        # Node 22 Slim control plane + compiled SPA (UID 10002)
-│   ├── docker-compose.yml      # Hardened 4-service stack sharing isolated loopback
-│   ├── install.sh              # Ubuntu 22.04 / 24.04 installer (BBR, UFW stealth, secrets)
+│   ├── docker-compose.yml      # Hardened direct-access stack with isolated internal services
+│   ├── install.sh              # Ubuntu 22.04 / 24.04 installer (BBR, direct UFW, secrets)
 │   ├── delete.sh               # Complete uninstall (containers, volumes, images, UFW)
 │   ├── uninstall.sh            # Alias wrapper for delete.sh
 │   └── foxrouter.sh            # `sudo foxrouter` management CLI & TUI
@@ -306,7 +280,7 @@ Open `http://127.0.0.1:3000` and sign in with `admin` / `foxrouter-demo`.
 npm run typecheck
 
 # Run Vitest unit & integration suites (Vault, Wise-Switcher, Xray Compiler,
-# x-ui.db v2/v3 Importer, Cloudflare Stealth, Connection Tester, Docker/UFW Hardening)
+# x-ui.db v2/v3 Importer, Direct DNS, Connection Tester, Docker/UFW Hardening)
 npm test
 
 # Run all 14 Go package test suites & compile static TUN-free `dist/foxrouter-core`

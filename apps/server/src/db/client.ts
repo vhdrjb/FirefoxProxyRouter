@@ -153,18 +153,6 @@ CREATE TABLE IF NOT EXISTS cloudflare_settings (
   updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS cloudflare_routes (
-  id TEXT PRIMARY KEY NOT NULL,
-  service_type TEXT NOT NULL,
-  hostname TEXT NOT NULL,
-  path_prefix TEXT NOT NULL DEFAULT '',
-  local_target_url TEXT NOT NULL,
-  http2_origin INTEGER NOT NULL DEFAULT 0,
-  inbound_id INTEGER,
-  enabled INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS migration_runs (
   id TEXT PRIMARY KEY NOT NULL,
   imported_at TEXT NOT NULL,
