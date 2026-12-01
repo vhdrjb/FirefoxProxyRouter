@@ -204,11 +204,34 @@ class PanelApiClient {
     });
   }
 
+  async getSignInSession(sessionId: string): Promise<SignInSession> {
+    return this.request(`/api/accounts/signin/${encodeURIComponent(sessionId)}`);
+  }
+
   async verifySignIn(sessionId: string, code: string): Promise<SignInSession> {
     return this.request(`/api/accounts/signin/${encodeURIComponent(sessionId)}/verify`, {
       method: 'POST',
       body: JSON.stringify({ code }),
     });
+  }
+
+  async cancelSignIn(sessionId: string): Promise<void> {
+    await this.request(`/api/accounts/signin/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getBulkQueue(): Promise<{
+    queue: Array<{
+      id: string;
+      email: string;
+      status: string;
+      challengeType: string | null;
+      signInSessionId: string | null;
+      errorText: string | null;
+    }>;
+  }> {
+    return this.request('/api/accounts/bulk');
   }
 
   async submitBulkAccounts(entries: Array<{ email: string; password: string; poolId?: string }>): Promise<{

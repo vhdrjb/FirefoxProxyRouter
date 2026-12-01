@@ -380,9 +380,19 @@ export async function registerPanelApiRoutes(
       const body = z.object({ code: z.string().min(1) }).parse(req.body);
       const session = await coreBridge.verifySignInCode(req.params.sessionId, body.code);
       if (session.state === 'completed') {
+        wiseSwitcher.markBulkSessionCompleted(req.params.sessionId);
         await wiseSwitcher.reconcileAllPools();
       }
       return session;
+    },
+  );
+
+  app.delete<{ Params: { sessionId: string } }>(
+    '/api/accounts/signin/:sessionId',
+    { preHandler: requireAdmin },
+    async (req) => {
+      await coreBridge.cancelSignInSession(req.params.sessionId);
+      return { ok: true };
     },
   );
 

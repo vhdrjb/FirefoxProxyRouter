@@ -236,6 +236,16 @@ export function AccountChainTab({
 
   // Bulk & Zip state
   const [bulkText, setBulkText] = useState('');
+  const [bulkQueue, setBulkQueue] = useState<
+    Array<{
+      id: string;
+      email: string;
+      status: string;
+      challengeType: string | null;
+      signInSessionId: string | null;
+      errorText: string | null;
+    }>
+  >([]);
   const [zipPreview, setZipPreview] = useState<Array<{ email: string; exists: boolean }> | null>(null);
   const [zipFile, setZipFile] = useState<File | null>(null);
 
@@ -247,20 +257,50 @@ export function AccountChainTab({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
   const reloadAll = async () => {
-    const [accRes, inbRes, poolRes] = await Promise.all([
+    const [accRes, inbRes, poolRes, bulkRes] = await Promise.all([
       api.getAccounts(),
       api.getInbounds(),
       api.getPools(),
+      api.getBulkQueue().catch(() => ({ queue: [] })),
     ]);
     setAccounts(accRes.accounts);
     setPolicy(accRes.policy);
     setNonWebPolicy(inbRes.nonWebPortPolicy);
     setPools(poolRes.pools);
+    setBulkQueue(bulkRes.queue);
   };
 
   useEffect(() => {
     void reloadAll();
   }, []);
+
+  // Poll active interactive sign-in session while Go foxrouter-core is negotiating Fastly PoW/CAPTCHA/FxA
+  useEffect(() => {
+    if (!activeSession || activeSession.state !== 'starting') return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const s = await api.getSignInSession(activeSession.sessionId);
+        if (cancelled) return;
+        setActiveSession(s);
+        if (s.state === 'completed') {
+          onNotify('success', `Added Firefox account ${s.email}`);
+          setAddModalOpen(false);
+          setActiveSession(null);
+          setLoginEmail('');
+          setLoginPassword('');
+          setOtpCode('');
+          await reloadAll();
+        }
+      } catch {
+        // Ignore transient network poll error
+      }
+    }, 650);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeSession?.sessionId, activeSession?.state]);
 
   const handleDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event;
@@ -300,6 +340,7 @@ export function AccountChainTab({
 
   const handleInteractiveStart = async () => {
     try {
+      setOtpCode('');
       const s = await api.startSignIn(loginEmail.trim(), loginPassword);
       setActiveSession(s);
       if (s.state === 'completed') {
@@ -316,15 +357,41 @@ export function AccountChainTab({
   };
 
   const handleVerifyOtp = async () => {
-    if (!activeSession) return;
-    const s = await api.verifySignIn(activeSession.sessionId, otpCode.trim());
-    setActiveSession(s);
-    if (s.state === 'completed') {
-      onNotify('success', `Verified OTP & linked ${s.email}`);
-      setAddModalOpen(false);
-      setActiveSession(null);
+    if (!activeSession || !otpCode.trim()) return;
+    try {
+      const answer = otpCode.trim();
       setOtpCode('');
-      await reloadAll();
+      const s = await api.verifySignIn(activeSession.sessionId, answer);
+      setActiveSession(s);
+      if (s.state === 'completed') {
+        onNotify('success', `Verified & linked ${s.email}`);
+        setAddModalOpen(false);
+        setActiveSession(null);
+        setLoginEmail('');
+        setLoginPassword('');
+        await reloadAll();
+      }
+    } catch (err) {
+      onNotify('warning', err instanceof Error ? err.message : 'Verification failed');
+    }
+  };
+
+  const handleCancelInteractive = async () => {
+    if (activeSession) {
+      await api.cancelSignIn(activeSession.sessionId).catch(() => {});
+    }
+    setActiveSession(null);
+    setOtpCode('');
+  };
+
+  const handleResumeBulkChallenge = async (sessionId: string) => {
+    try {
+      const s = await api.getSignInSession(sessionId);
+      setActiveSession(s);
+      setOtpCode('');
+      setAddTab('interactive');
+    } catch {
+      onNotify('warning', 'Challenge session expired; re-submit account.');
     }
   };
 
@@ -358,14 +425,17 @@ export function AccountChainTab({
 
     if (entries.length === 0) return;
     const res = await api.submitBulkAccounts(entries);
+    setBulkQueue(res.queue);
     const completed = res.queue.filter((q) => q.status === 'completed').length;
     const challenge = res.queue.filter((q) => q.status === 'needs_challenge').length;
     onNotify(
       'success',
-      `Bulk processed: ${completed} active immediately, ${challenge} awaiting OTP verification`,
+      `Bulk processed: ${completed} active immediately, ${challenge} awaiting CAPTCHA / OTP verification`,
     );
     setBulkText('');
-    setAddModalOpen(false);
+    if (challenge === 0) {
+      setAddModalOpen(false);
+    }
     await reloadAll();
   };
 
@@ -688,7 +758,7 @@ export function AccountChainTab({
                     type="email"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="account@example.com (use user+otp@test.com to demo OTP step)"
+                    placeholder="account@example.com"
                     className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white"
                   />
                 </div>
@@ -698,6 +768,9 @@ export function AccountChainTab({
                     type="password"
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleInteractiveStart();
+                    }}
                     placeholder="••••••••••••"
                     className="w-full rounded-xl border border-white/12 bg-black/40 px-3.5 py-2.5 text-sm text-white"
                   />
@@ -715,25 +788,91 @@ export function AccountChainTab({
                   Authenticate with Mozilla FxA
                 </button>
               </>
-            ) : (
-              <div className="space-y-3">
-                <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-amber-200">
-                  {activeSession.promptMessage || 'Enter verification code'}
+            ) : activeSession.state === 'starting' ? (
+              <div className="space-y-4 py-4 text-center">
+                <RefreshCw className="mx-auto h-7 w-7 animate-spin text-orange-400" />
+                <div className="text-sm font-medium text-white">{activeSession.email}</div>
+                <div className="text-slate-300">
+                  {activeSession.promptMessage || 'Negotiating Mozilla Fastly challenge & FxA session...'}
                 </div>
-                <input
-                  type="text"
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
-                  placeholder="6-digit verification code (e.g. 123456)"
-                  className="w-full rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-center font-mono-tabular text-lg tracking-widest text-white"
-                />
                 <button
                   type="button"
-                  onClick={() => void handleVerifyOtp()}
-                  className="w-full rounded-xl bg-emerald-500 py-2.5 text-sm font-semibold text-slate-950"
+                  onClick={() => void handleCancelInteractive()}
+                  className="rounded-xl border border-white/15 bg-white/5 px-4 py-1.5 text-xs text-slate-300 hover:bg-white/10"
                 >
-                  Verify Code &amp; Add to Pool
+                  Cancel
                 </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="text-base font-semibold text-white">{activeSession.email}</div>
+
+                <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-amber-200">
+                  {activeSession.state === 'captcha'
+                    ? 'Type the characters in the image.'
+                    : activeSession.promptMessage || 'Enter verification code'}
+                </div>
+
+                {activeSession.errorMessage && (
+                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/12 p-3 text-rose-200">
+                    {activeSession.errorMessage}
+                  </div>
+                )}
+
+                {activeSession.captchaImageUrl && (
+                  <div className="flex justify-center rounded-xl border border-white/15 bg-white p-3">
+                    <img
+                      src={activeSession.captchaImageUrl}
+                      alt="Mozilla Fastly CAPTCHA challenge"
+                      className="max-h-28 w-auto object-contain select-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-slate-300 mb-1">
+                    {activeSession.state === 'captcha'
+                      ? 'Characters in the image'
+                      : activeSession.state === 'totp'
+                        ? '6-digit Authenticator (TOTP) code'
+                        : activeSession.state === 'unblock_code'
+                          ? 'Unblock code from email'
+                          : '6-digit verification code'}
+                  </label>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleVerifyOtp();
+                    }}
+                    placeholder={
+                      activeSession.state === 'captcha'
+                        ? 'e.g. 8PHSC'
+                        : '6-digit code (e.g. 123456)'
+                    }
+                    className="w-full rounded-xl border border-white/20 bg-black/40 px-3.5 py-2.5 text-center font-mono-tabular text-lg tracking-widest text-white focus:border-violet-400 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelInteractive()}
+                    className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!otpCode.trim()}
+                    onClick={() => void handleVerifyOtp()}
+                    className="rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-40 px-5 py-2 text-sm font-semibold text-white"
+                  >
+                    Continue
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -791,13 +930,14 @@ export function AccountChainTab({
           <div className="space-y-4 text-xs">
             <p className="text-slate-400">
               Paste one <code className="text-orange-300">email:password</code> per line. Passwords
-              are encrypted with AES-256-GCM at rest.
+              are encrypted with AES-256-GCM at rest. If Mozilla requests a CAPTCHA or Email OTP,
+              click <span className="text-amber-300 font-medium">Solve Challenge</span> below.
             </p>
             <textarea
               rows={5}
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
-              placeholder={'fox01@domain.com:StrongPass1!\nfox02+otp@domain.com:StrongPass2!'}
+              placeholder={'fox01@domain.com:StrongPass1!\nfox02@domain.com:StrongPass2!'}
               className="w-full rounded-xl border border-white/12 bg-black/40 p-3 font-mono-tabular text-xs text-white"
             />
             <button
@@ -807,6 +947,40 @@ export function AccountChainTab({
             >
               Start Encrypted Bulk Onboarding
             </button>
+
+            {bulkQueue.some((q) => q.status === 'needs_challenge' || q.status === 'failed') && (
+              <div className="space-y-2 rounded-xl border border-white/12 bg-black/40 p-3">
+                <div className="font-semibold text-slate-200">
+                  Pending Challenges / Recent Queue Status
+                </div>
+                {bulkQueue
+                  .filter((q) => q.status === 'needs_challenge' || q.status === 'failed')
+                  .map((q) => (
+                    <div
+                      key={q.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-white/8 bg-black/30 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-white">{q.email}</div>
+                        <div className="text-[11px] text-amber-300">
+                          {q.status === 'needs_challenge'
+                            ? `Requires ${q.challengeType === 'captcha' ? 'Image CAPTCHA' : (q.challengeType ?? 'OTP')}`
+                            : (q.errorText ?? 'Failed')}
+                        </div>
+                      </div>
+                      {q.status === 'needs_challenge' && q.signInSessionId && (
+                        <button
+                          type="button"
+                          onClick={() => void handleResumeBulkChallenge(q.signInSessionId!)}
+                          className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                        >
+                          Solve Challenge
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </ModalDialog>

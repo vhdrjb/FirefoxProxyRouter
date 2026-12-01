@@ -213,4 +213,47 @@ describe('Phase 1 — SQLite WAL Database & Drizzle Repositories', () => {
 
     await app.close();
   });
+
+  it('supports Fastly image CAPTCHA challenge flow (start -> poll captchaImageUrl -> verify / cancel)', async () => {
+    const dataDir = makeTempDir();
+    const { app, bootInfo } = await createServer({ dataDir });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
+    });
+    const { token } = loginRes.json<{ token: string }>();
+
+    const startRes = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/signin/start',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { email: 'coin+captcha@example.com', password: 'StrongPassword123!' },
+    });
+    expect(startRes.statusCode).toBe(200);
+    const started = startRes.json<{
+      sessionId: string;
+      state: string;
+      captchaImageUrl: string | null;
+      promptMessage: string | null;
+    }>();
+
+    expect(started.state).toBe('captcha');
+    expect(started.captchaImageUrl).toContain('data:image/');
+    expect(started.promptMessage).toBe('Type the characters in the image.');
+
+    const verifyRes = await app.inject({
+      method: 'POST',
+      url: `/api/accounts/signin/${started.sessionId}/verify`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { code: '8PHSC' },
+    });
+    expect(verifyRes.statusCode).toBe(200);
+    const verified = verifyRes.json<{ state: string; accountId: string | null }>();
+    expect(verified.state).toBe('completed');
+    expect(verified.accountId).toBeTruthy();
+
+    await app.close();
+  });
 });
