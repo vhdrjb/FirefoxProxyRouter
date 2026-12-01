@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -121,6 +122,32 @@ func (r *signInRegistry) Get(sessionID string) (SignInSessionView, bool) {
 		return SignInSessionView{}, false
 	}
 	return f.snapshot(), true
+}
+
+// List returns every non-completed sign-in session plus recently finished
+// sessions so the Panel can always surface in-flight / awaiting-code accounts,
+// even after a modal is closed or the browser is refreshed.
+func (r *signInRegistry) List() []SignInSessionView {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now().UTC()
+	views := make([]SignInSessionView, 0, len(r.flows))
+	for _, f := range r.flows {
+		snap := f.snapshot()
+		if snap.State == StepCompleted && now.Sub(snap.UpdatedAt) > signInRetention {
+			continue
+		}
+		if snap.CreatedAt.IsZero() {
+			snap.CreatedAt = snap.UpdatedAt
+		}
+		views = append(views, snap)
+	}
+
+	sort.Slice(views, func(i, j int) bool {
+		return views[i].UpdatedAt.After(views[j].UpdatedAt)
+	})
+	return views
 }
 
 func (r *signInRegistry) Verify(sessionID, code string) (SignInSessionView, error) {

@@ -25,6 +25,10 @@ SSH_PORT="${FOXROUTER_SSH_PORT:-22}"
 DRY_RUN="${FOXROUTER_DRY_RUN:-0}"
 NONINTERACTIVE="${FOXROUTER_NONINTERACTIVE:-0}"
 OUTPUT_DIR=""
+DELETE_MODE="${FOXROUTER_DELETE:-0}"
+DELETE_ASSUME_YES="${FOXROUTER_DELETE_YES:-0}"
+KEEP_VOLUMES="${FOXROUTER_KEEP_VOLUMES:-0}"
+KEEP_IMAGES="${FOXROUTER_KEEP_IMAGES:-0}"
 
 CF_API_TOKEN="${FOXROUTER_CF_API_TOKEN:-}"
 CF_ROOT_DOMAIN="${FOXROUTER_CF_DOMAIN:-}"
@@ -67,7 +71,18 @@ Options:
   --public-host <ip-or-domain>                          Public IP or domain for direct access / client links
   --dry-run                                             Generate configs into --output-dir without root mutations
   --output-dir <dir>                                    Target directory for --dry-run output
+  --install-dir <dir>                                   Installation directory (default: /opt/foxrouter)
+  --delete, --uninstall, --purge                        Completely remove FoxRouter (containers, volumes, images,
+                                                        ${INSTALL_DIR}, CLI, sysctl tuning, UFW rules; SSH kept)
+  -y, --yes                                             Skip the delete confirmation prompt
+  --keep-volumes                                        With --delete: preserve account/db volumes
+  --keep-images                                         With --delete: preserve Docker images
   -h, --help                                            Show this help text
+
+To delete an existing installation:
+  sudo bash deploy/install.sh --delete
+  sudo bash deploy/install.sh --uninstall --yes
+  sudo bash deploy/delete.sh --dry-run
 EOF
 }
 
@@ -128,6 +143,26 @@ while [[ $# -gt 0 ]]; do
     --output-dir)
       OUTPUT_DIR="$2"
       shift 2
+      ;;
+    --install-dir)
+      INSTALL_DIR="$2"
+      shift 2
+      ;;
+    --delete|--uninstall|--purge|--remove)
+      DELETE_MODE="1"
+      shift
+      ;;
+    -y|--yes)
+      DELETE_ASSUME_YES="1"
+      shift
+      ;;
+    --keep-volumes)
+      KEEP_VOLUMES="1"
+      shift
+      ;;
+    --keep-images)
+      KEEP_IMAGES="1"
+      shift
       ;;
     -h|--help)
       usage
@@ -195,7 +230,7 @@ EOF
 
 render_env_file() {
   local bind_host="127.0.0.1"
-  if [[ "$FIREWALL_PROFILE" == "standard" ]]; then
+  if [[ "$FIREWALL_PROFILE" == "standard" || "$FIREWALL_PROFILE" == "cdn_origin_lock" ]]; then
     bind_host="0.0.0.0"
   fi
 
@@ -251,12 +286,19 @@ render_ufw_plan() {
       echo "# Profile: Cloudflare Tunnel Dark Mode (0 open public web/V2Ray ports)"
       ;;
     cdn_origin_lock)
-      echo "# Profile: Cloudflare CDN Origin-Lock (:443 restricted to AS13335 CIDRs)"
+      echo "# Profile: Cloudflare CDN Origin-Lock (origin ports restricted to AS13335 CIDRs)"
+      echo "# Only Cloudflare-proxied ports are allowed; Cloudflare Edge -> ${PANEL_PORT}/tcp origin."
       for cidr in "${CLOUDFLARE_IPV4_CIDRS[@]}"; do
         echo "ufw allow proto tcp from ${cidr} to any port 443 comment 'Cloudflare IPv4'"
+        if [[ "$PANEL_PORT" != "443" ]]; then
+          echo "ufw allow proto tcp from ${cidr} to any port ${PANEL_PORT} comment 'Cloudflare IPv4 Origin'"
+        fi
       done
       for cidr in "${CLOUDFLARE_IPV6_CIDRS[@]}"; do
         echo "ufw allow proto tcp from ${cidr} to any port 443 comment 'Cloudflare IPv6'"
+        if [[ "$PANEL_PORT" != "443" ]]; then
+          echo "ufw allow proto tcp from ${cidr} to any port ${PANEL_PORT} comment 'Cloudflare IPv6 Origin'"
+        fi
       done
       ;;
     standard)
@@ -331,6 +373,30 @@ EOF
   return 0
 }
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ---------------------------------------------------------------------------
+# Delete / Uninstall mode (--delete | --uninstall | --purge)
+# Delegates to deploy/delete.sh so both entrypoints behave identically.
+# ---------------------------------------------------------------------------
+if [[ "$DELETE_MODE" == "1" ]]; then
+  DELETE_SCRIPT="${SCRIPT_DIR}/delete.sh"
+  if [[ ! -f "$DELETE_SCRIPT" ]]; then
+    # Installed copies keep delete.sh next to install.sh; fall back to the install dir.
+    DELETE_SCRIPT="${INSTALL_DIR}/deploy/delete.sh"
+  fi
+  if [[ ! -f "$DELETE_SCRIPT" ]]; then
+    echo "Error: delete.sh not found next to install.sh (${SCRIPT_DIR})." >&2
+    exit 1
+  fi
+  DELETE_ARGS=(--install-dir "$INSTALL_DIR" --ssh-port "$SSH_PORT")
+  [[ "$DRY_RUN" == "1" ]] && DELETE_ARGS+=(--dry-run)
+  [[ "$DELETE_ASSUME_YES" == "1" ]] && DELETE_ARGS+=(--yes)
+  [[ "$KEEP_VOLUMES" == "1" ]] && DELETE_ARGS+=(--keep-volumes)
+  [[ "$KEEP_IMAGES" == "1" ]] && DELETE_ARGS+=(--keep-images)
+  exec bash "$DELETE_SCRIPT" "${DELETE_ARGS[@]}"
+fi
+
 if [[ "$DRY_RUN" == "1" ]]; then
   TARGET="${OUTPUT_DIR:-$(mktemp -d)}"
   mkdir -p "$TARGET"
@@ -378,8 +444,18 @@ if [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
   echo "  2) Direct Public IP / Custom Domain Mode   (Open http://<IP-or-Domain>:${PANEL_PORT})"
   echo "  3) Cloudflare CDN Origin-Lock              (:443 locked to Cloudflare AS13335 IPs)"
   echo "  4) Localhost Only (127.0.0.1:${PANEL_PORT} — configure Tunnel later via CLI/SSH)"
+  echo "  5) Completely Delete / Uninstall FoxRouter (remove containers, volumes, data)"
   read -r -p "Choice [1-4, default=1]: " choice
   case "${choice:-1}" in
+    5|delete|uninstall|purge)
+      echo ""
+      echo "--- Complete FoxRouter Deletion ---"
+      DELETE_SCRIPT="${SCRIPT_DIR}/delete.sh"
+      if [[ ! -f "$DELETE_SCRIPT" ]]; then
+        DELETE_SCRIPT="${INSTALL_DIR}/deploy/delete.sh"
+      fi
+      exec bash "$DELETE_SCRIPT" --install-dir "$INSTALL_DIR" --ssh-port "$SSH_PORT"
+      ;;
     1)
       FIREWALL_PROFILE="tunnel"
       echo ""
@@ -418,6 +494,20 @@ if [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
       ;;
     3)
       FIREWALL_PROFILE="cdn_origin_lock"
+      echo ""
+      echo "--- Cloudflare CDN Origin-Lock Setup ---"
+      echo "  IMPORTANT: Cloudflare only proxies these origin ports:"
+      echo "    80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096"
+      echo "  Port :3000 is NOT proxied and returns Cloudflare Error 1003 / 522 on the domain."
+      read -r -p "Origin Panel Port for the domain [default: 8080]: " input_cdn_port
+      PANEL_PORT="${input_cdn_port:-8080}"
+      read -r -p "Cloudflare Root Domain (e.g. example.com, blank to skip DNS auto-sync): " input_cdn_domain
+      if [[ -n "${input_cdn_domain:-}" ]]; then
+        CF_ROOT_DOMAIN="$input_cdn_domain"
+        if [[ -z "$CF_API_TOKEN" ]]; then
+          read -r -p "Cloudflare API Token (Zone:Read + DNS:Edit, blank to skip): " CF_API_TOKEN
+        fi
+      fi
       ;;
     *)
       FIREWALL_PROFILE="tunnel"
@@ -442,7 +532,6 @@ fi
 
 echo "[4/6] Preparing ${INSTALL_DIR} & cryptographic vault secrets..."
 mkdir -p "$INSTALL_DIR"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 if [[ "$REPO_ROOT" != "$INSTALL_DIR" ]]; then
@@ -453,11 +542,13 @@ if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
   render_env_file > "${INSTALL_DIR}/.env"
   chmod 600 "${INSTALL_DIR}/.env"
 else
-  if [[ "$FIREWALL_PROFILE" == "standard" ]]; then
-    update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "0.0.0.0"
-  else
-    update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "127.0.0.1"
-  fi
+    if [[ "$FIREWALL_PROFILE" == "standard" || "$FIREWALL_PROFILE" == "cdn_origin_lock" ]]; then
+      # Cloudflare CDN origin-lock must still be reachable on 0.0.0.0 (UFW restricts 443/tcp
+      # + the origin port strictly to Cloudflare AS13335 CIDRs).
+      update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "0.0.0.0"
+    else
+      update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "127.0.0.1"
+    fi
   update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_PANEL_PORT" "$PANEL_PORT"
   if [[ -n "$PUBLIC_HOST_OVERRIDE" ]]; then
     update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_PUBLIC_HOST" "$PUBLIC_HOST_OVERRIDE"

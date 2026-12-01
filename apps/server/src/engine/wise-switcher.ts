@@ -541,6 +541,30 @@ export class WiseSwitcherSupervisor extends EventEmitter {
       .run();
   }
 
+  /** Removes a single bulk queue row (used by Panel "Cancel / Dismiss"). */
+  removeBulkQueueItem(id: string): boolean {
+    const before = this.dbContext.db
+      .select({ id: bulkAccountQueue.id })
+      .from(bulkAccountQueue)
+      .where(eq(bulkAccountQueue.id, id))
+      .get();
+    if (!before) return false;
+    this.dbContext.db.delete(bulkAccountQueue).where(eq(bulkAccountQueue.id, id)).run();
+    return true;
+  }
+
+  /** Clears finished / failed bulk rows so the Panel only shows actionable entries. */
+  clearFinishedBulkQueueEntries(): number {
+    const rows = this.dbContext.db.select().from(bulkAccountQueue).all();
+    const removable = rows.filter(
+      (r) => r.status === 'completed' || r.status === 'failed',
+    );
+    for (const r of removable) {
+      this.dbContext.db.delete(bulkAccountQueue).where(eq(bulkAccountQueue.id, r.id)).run();
+    }
+    return removable.length;
+  }
+
   async processBulkQueueOnce(): Promise<void> {
     if (this.bulkWorkerRunning) return;
     this.bulkWorkerRunning = true;

@@ -136,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/accounts/{id}", s.auth(s.handleAccountDelete))
 
 	mux.HandleFunc("POST /v1/signin/start", s.auth(s.handleSignInStart))
+	mux.HandleFunc("GET /v1/signin", s.auth(s.handleSignInList))
 	mux.HandleFunc("GET /v1/signin/{sessionId}", s.auth(s.handleSignInGet))
 	mux.HandleFunc("POST /v1/signin/{sessionId}/verify", s.auth(s.handleSignInVerify))
 	mux.HandleFunc("POST /v1/signin/{sessionId}/resend", s.auth(s.handleSignInResend))
@@ -332,6 +333,10 @@ func (s *Server) handleSignInGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleSignInList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": s.signIns.List()})
 }
 
 func (s *Server) handleSignInVerify(w http.ResponseWriter, r *http.Request) {

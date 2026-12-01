@@ -495,6 +495,37 @@ export class FirefoxCoreBridge {
     }
   }
 
+  /**
+   * Lists every in-flight / awaiting-code / recently failed sign-in session so the
+   * Panel can render pending accounts even after the Add Account modal is closed.
+   */
+  async listSignInSessions(): Promise<SignInSession[]> {
+    if (this.simulationMode) {
+      const now = Date.now();
+      const out: SignInSession[] = [];
+      for (const [id, s] of this.simSignIns.entries()) {
+        const ageMs = now - new Date(s.createdAt).getTime();
+        if (s.state === 'completed' && ageMs > 10 * 60 * 1000) {
+          this.simSignIns.delete(id);
+          continue;
+        }
+        const { expectedCode: _ignored, ...publicView } = s;
+        out.push(publicView);
+      }
+      out.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      return out;
+    }
+
+    try {
+      const res = await this.requestJson<{ sessions?: Record<string, unknown>[] }>('/v1/signin', {
+        method: 'GET',
+      });
+      return (res.sessions ?? []).map((raw) => this.normalizeCoreSignInSession(raw));
+    } catch {
+      return [];
+    }
+  }
+
   async cancelSignInSession(sessionId: string): Promise<void> {
     if (this.simulationMode) {
       this.simSignIns.delete(sessionId);

@@ -319,4 +319,129 @@ describe('Phase 1 — SQLite WAL Database & Drizzle Repositories', () => {
 
     await app.close();
   });
+
+  it('lists pending sign-in accounts and supports cancelling them from the panel', async () => {
+    const dataDir = makeTempDir();
+    const { app, bootInfo } = await createServer({ dataDir });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
+    });
+    const { token } = loginRes.json<{ token: string }>();
+
+    // OTP challenge => must appear as pending after the modal is closed / page refreshed
+    const otpRes = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/signin/start',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { email: 'pending+otp@example.com', password: 'StrongPassword123!' },
+    });
+    expect(otpRes.statusCode).toBe(200);
+    const otpSession = otpRes.json<{ sessionId: string; state: string }>();
+    expect(otpSession.state).toBe('email_code');
+
+    // TOTP challenge
+    const totpRes = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/signin/start',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { email: 'pending+totp@example.com', password: 'StrongPassword123!' },
+    });
+    expect(totpRes.statusCode).toBe(200);
+    const totpSession = totpRes.json<{ sessionId: string; state: string }>();
+
+    const pendingRes = await app.inject({
+      method: 'GET',
+      url: '/api/accounts/pending',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(pendingRes.statusCode).toBe(200);
+    const pending = pendingRes.json<{
+      sessions: Array<{ sessionId: string; state: string; email: string }>;
+      queue: unknown[];
+    }>();
+    const pendingIds = pending.sessions.map((s) => s.sessionId);
+    expect(pendingIds).toContain(otpSession.sessionId);
+    expect(pendingIds).toContain(totpSession.sessionId);
+    expect(pending.sessions.every((s) => s.state !== 'completed')).toBe(true);
+
+    // Cancelling a pending session removes it from the list
+    const cancelRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/accounts/signin/${totpSession.sessionId}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(cancelRes.statusCode).toBe(200);
+
+    const afterCancel = await app.inject({
+      method: 'GET',
+      url: '/api/accounts/pending',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const afterIds = afterCancel
+      .json<{ sessions: Array<{ sessionId: string }> }>()
+      .sessions.map((s) => s.sessionId);
+    expect(afterIds).not.toContain(totpSession.sessionId);
+    expect(afterIds).toContain(otpSession.sessionId);
+
+    await app.close();
+  });
+
+  it('exposes queued bulk onboarding rows on the pending endpoint and allows dismissal', async () => {
+    const dataDir = makeTempDir();
+    const { app, bootInfo } = await createServer({ dataDir });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
+    });
+    const { token } = loginRes.json<{ token: string }>();
+
+    const bulkRes = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/bulk',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { entries: [{ email: 'bulk+otp@example.com', password: 'StrongPassword123!' }] },
+    });
+    expect(bulkRes.statusCode).toBe(200);
+    const queue = bulkRes.json<{
+      queue: Array<{ id: string; status: string; challengeType: string | null }>;
+    }>().queue;
+    expect(queue.length).toBe(1);
+
+    const pendingRes = await app.inject({
+      method: 'GET',
+      url: '/api/accounts/pending',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const pending = pendingRes.json<{
+      queue: Array<{ id: string; status: string }>;
+    }>();
+    const queuedIds = pending.queue.map((q) => q.id);
+    if (queue[0]!.status !== 'completed') {
+      expect(queuedIds).toContain(queue[0]!.id);
+    }
+
+    const dismissRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/accounts/bulk/${queue[0]!.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(dismissRes.statusCode).toBe(200);
+
+    const after = await app.inject({
+      method: 'GET',
+      url: '/api/accounts/pending',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(after.json<{ queue: Array<{ id: string }> }>().queue.map((q) => q.id)).not.toContain(
+      queue[0]!.id,
+    );
+
+    await app.close();
+  });
+
 });

@@ -577,4 +577,101 @@ describe('Phase 4 — TASK-4.3 & TASK-4.4: Cloudflare Tunnel (cloudflared) Cloak
 
     await app.close();
   });
+
+  it('creates proxied A records (orange cloud) for Orange-Cloud CDN mode so the domain never hits Error 1003', async () => {
+    const dataDir = makeTempDir();
+    const { app, cfApi, bootInfo } = await createServer({ dataDir });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
+    });
+    const { token } = loginRes.json<{ token: string }>();
+
+    const panelOnly = await app.inject({
+      method: 'PUT',
+      url: '/api/cloudflare/config',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        mode: 'cdn_origin_lock',
+        rootDomain: 'cdn-domain.com',
+        apiToken: 'cf_api_valid_token_1234567890',
+        zoneId: 'cf-zone-001',
+        panelHostname: 'panel.cdn-domain.com',
+        subHostname: 'sub.cdn-domain.com',
+      },
+    });
+    expect(panelOnly.statusCode).toBe(200);
+
+    // configureAndSync must have already created orange-cloud A records for BOTH hostnames
+    // (public IP detection falls back gracefully when the sandbox has no internet egress).
+    const autoRecords = cfApi.getSimulatedDnsRecords().filter((r) => r.proxied);
+    for (const host of ['panel.cdn-domain.com', 'sub.cdn-domain.com']) {
+      expect(autoRecords.some((r) => r.name === host)).toBe(true);
+    }
+    expect(autoRecords.find((r) => r.name === 'panel.cdn-domain.com')?.content).toMatch(
+      /^[0-9a-fA-F:.]+$/,
+    );
+
+    // Direct API contract: proxied A record replaces any stale CNAME on the same hostname.
+    const created = await cfApi.ensureProxiedARecord({
+      apiToken: 'cf_api_valid_token_1234567890',
+      zoneId: 'cf-zone-001',
+      hostname: 'panel.cdn-domain.com',
+      publicIp: '198.51.100.42',
+    });
+    expect(created).toEqual({
+      hostname: 'panel.cdn-domain.com',
+      target: '198.51.100.42',
+      proxied: true,
+    });
+
+    const records = cfApi.getSimulatedDnsRecords();
+    expect(
+      records.some(
+        (r) => r.name === 'panel.cdn-domain.com' && r.content === '198.51.100.42' && r.proxied,
+      ),
+    ).toBe(true);
+
+    // A non-IP "public host" (e.g. an unresolved domain) must never create a bogus A record.
+    const skipped = await cfApi.ensureProxiedARecord({
+      apiToken: 'cf_api_valid_token_1234567890',
+      zoneId: 'cf-zone-001',
+      hostname: 'bad.cdn-domain.com',
+      publicIp: 'panel.cdn-domain.com',
+    });
+    expect(skipped).toBeNull();
+
+    // CDN mode exposes routes but never spins a cloudflared tunnel CNAME.
+    const statusRes = await app.inject({
+      method: 'GET',
+      url: '/api/cloudflare/status',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(statusRes.statusCode).toBe(200);
+    const status = statusRes.json<{ mode: string; routes: Array<{ hostname: string }> }>();
+    expect(status.mode).toBe('cdn_origin_lock');
+    expect(status.routes.some((r) => r.hostname === 'panel.cdn-domain.com')).toBe(true);
+
+    // Domain diagnostics must warn about the non-proxied :3000 origin port (Error 1003 cause)
+    const diagRes = await app.inject({
+      method: 'GET',
+      url: '/api/cloudflare/domain-diagnostics',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(diagRes.statusCode).toBe(200);
+    const diag = diagRes.json<{
+      mode: string;
+      cloudflareProxyPorts: number[];
+      findings: Array<{ code: string; severity: string }>;
+    }>();
+    expect(diag.mode).toBe('cdn_origin_lock');
+    expect(diag.cloudflareProxyPorts).toContain(8080);
+    expect(diag.cloudflareProxyPorts).not.toContain(3000);
+    expect(diag.findings.some((f) => f.code === '1003')).toBe(true);
+
+    await app.close();
+  });
+
 });

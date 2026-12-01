@@ -35,9 +35,25 @@ export function CloudflareTab({
   } | null>(null);
   const [fwScript, setFwScript] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<{
+    mode: string;
+    tunnelStatus: string;
+    hostnames: string[];
+    findings: Array<{
+      code: string;
+      severity: 'error' | 'warning' | 'info';
+      title: string;
+      detail: string;
+      fix: string;
+    }>;
+  } | null>(null);
 
   const loadStatus = async () => {
     const s = await api.getCloudflareStatus();
+    api
+      .getDomainDiagnostics()
+      .then(setDiagnostics)
+      .catch(() => setDiagnostics(null));
     setCf(s);
     setMode(s.mode);
     setRootDomain(s.rootDomain);
@@ -173,6 +189,59 @@ export function CloudflareTab({
           </div>
         )}
       </GlassCard>
+
+      {/* Domain Error 1003 / 1033 Diagnostics — explains exactly why a domain fails */}
+      {diagnostics && diagnostics.findings.length > 0 && (
+        <GlassCard className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-cyan-400" />
+              Domain Troubleshooting (Error 1003 / 1033)
+            </h3>
+            <button
+              type="button"
+              onClick={async () => {
+                const d = await api.getDomainDiagnostics();
+                setDiagnostics(d);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/6 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Re-check
+            </button>
+          </div>
+          <div className="space-y-2">
+            {diagnostics.findings.map((f) => (
+              <div
+                key={f.code}
+                className={`rounded-xl border p-3 text-[11px] space-y-1 ${
+                  f.severity === 'error'
+                    ? 'border-rose-400/35 bg-rose-500/10'
+                    : f.severity === 'warning'
+                      ? 'border-amber-400/35 bg-amber-500/10'
+                      : 'border-emerald-400/30 bg-emerald-500/8'
+                }`}
+              >
+                <div
+                  className={`font-semibold ${
+                    f.severity === 'error'
+                      ? 'text-rose-200'
+                      : f.severity === 'warning'
+                        ? 'text-amber-200'
+                        : 'text-emerald-200'
+                  }`}
+                >
+                  {f.title}
+                </div>
+                <div className="text-slate-300">{f.detail}</div>
+                <div className="text-slate-400">
+                  <span className="font-semibold text-slate-200">Fix: </span>
+                  {f.fix}
+                </div>
+              </div>
+            ))}
+          </div>
+        </GlassCard>
+      )}
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         {/* Configuration Wizard */}
@@ -321,6 +390,34 @@ export function CloudflareTab({
               className="w-full rounded-xl border border-white/12 bg-black/40 p-3 font-mono-tabular text-white"
             />
           </div>
+
+          {mode === 'cdn_origin_lock' && (
+            <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-[11px] text-amber-200 space-y-1.5">
+              <div className="font-semibold">Orange-Cloud CDN mode requires a Cloudflare-compatible origin port</div>
+              <div>
+                Cloudflare proxies only these HTTP/HTTPS ports:{' '}
+                <code className="text-amber-100">80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096</code>.
+                The Panel port <code className="text-amber-100">:3000</code> is <strong>not</strong> proxied — pointing
+                a domain at <code className="text-amber-100">:3000</code> returns Cloudflare Error{' '}
+                <code className="text-rose-300">1003</code> / <code className="text-rose-300">522</code>.
+              </div>
+              <div>
+                Save &amp; Sync now creates proxied <code className="text-amber-100">A</code> records (orange cloud →
+                VPS public IP) for every hostname. Open the origin on a compatible port, e.g.{' '}
+                <code className="text-amber-100">sudo foxrouter expose-public --port 8080</code>, and add an origin
+                rule / <code className="text-amber-100">:8080</code> back to <code className="text-amber-100">127.0.0.1:3000</code>.
+              </div>
+            </div>
+          )}
+
+          {mode === 'tunnel' && (
+            <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/8 p-3 text-[11px] text-emerald-200">
+              Tunnel mode publishes <code className="text-emerald-100">https://&lt;hostname&gt;</code> on Cloudflare&apos;s
+              edge with <strong>zero open VPS ports</strong>. Proxied <code className="text-emerald-100">CNAME</code>s to{' '}
+              <code className="text-emerald-100">&lt;tunnel-id&gt;.cfargotunnel.com</code> are created automatically and
+              conflicting A/AAAA records on the same hostname are replaced (fixes Error 1003 / 1033).
+            </div>
+          )}
 
           <button
             type="button"

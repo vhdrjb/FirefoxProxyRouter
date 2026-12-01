@@ -133,7 +133,31 @@ sudo foxrouter expose-local           # Lock panel back to 127.0.0.1 stealth mod
 sudo foxrouter logs                   # Tail unified service logs
 sudo foxrouter reset-password         # Rotate panel admin password
 sudo foxrouter backup                 # Snapshot SQLite DBs, certs & Firefox tokens
+sudo foxrouter delete --yes           # COMPLETELY remove FoxRouter (SSH is always preserved)
 ```
+
+### 🗑️ Complete Delete / Uninstall
+
+Three equivalent entry points, all delegating to `deploy/delete.sh`:
+
+```bash
+sudo bash deploy/install.sh --delete            # or --uninstall / --purge (interactive menu option 5)
+sudo bash deploy/delete.sh --dry-run            # preview every step without changing anything
+sudo foxrouter delete --yes                     # CLI (also `foxrouter uninstall --purge --yes`)
+```
+
+It removes **containers** (`foxrouter-panel`, `foxrouter-firefox-core`, `foxrouter-xui`, `foxrouter-cloudflared`), **named volumes** (`panel_data`, `firefox_core_data`, `xui_db`, `xui_certs`), **built images**, `/opt/foxrouter`, `/usr/local/bin/foxrouter`, `/etc/sysctl.d/99-foxrouter-bbr.conf`, and **FoxRouter UFW rules** — while re-asserting `ufw allow <SSH_PORT>/tcp` before and after cleanup so SSH is never lost.
+
+| Flag | Effect |
+| :--- | :--- |
+| `-y` / `--yes` | Skip the `delete` confirmation prompt (automation / cloud-init) |
+| `--dry-run` | Print every command that would run; change nothing |
+| `--keep-volumes` | Preserve accounts, `x-ui.db` and certificates |
+| `--keep-images` | Preserve Docker images |
+| `--keep-ufw` | Leave firewall rules alone |
+| `--install-dir <dir>` / `--ssh-port <port>` | Customize paths and the preserved SSH port |
+
+`sudo foxrouter uninstall` (without `--purge`) stays conservative: it only stops the stack and removes the CLI, keeping volumes and backups.
 
 ---
 
@@ -145,6 +169,14 @@ sudo foxrouter backup                 # Snapshot SQLite DBs, certs & Firefox tok
 | **Interactive FxA Login** | Sign in directly from the panel with real-time challenge handling for **Email OTP**, **2FA TOTP**, and **CAPTCHA** verification. |
 | **`.zip` Token Backup** | Drag-and-drop `.zip` account token archives (compatible with `arman-vpn-client` backups) with pre-import account preview and 1-click export. |
 | **Bulk `email:password` Queue** | Paste dozens of accounts at once — encrypted at rest with **AES-256-GCM** (`scrypt`-derived vault) and onboarded with rate-limit-safe backoff. |
+
+### Pending & Verifying Accounts (survives refresh)
+
+Any account that is mid-sign-in — `starting`, `email_code`, `totp`, `unblock_code`, `captcha`, `failed` — plus every `queued` / `needs_challenge` bulk row is now rendered in a dedicated **Pending & Verifying Accounts** card at the top of the **Account Chain** tab. The card is backed by `GET /api/accounts/pending` (Go `GET /v1/signin` + the bulk queue) and polls every few seconds, so pending state is **never lost when you close the Add Account modal or refresh the page**. Each row offers:
+
+- **Enter OTP / Verify** — re-attaches the verification modal to that `sessionId` (works after a full refresh).
+- **Resend Code** — re-triggers Mozilla's 6-digit email / unblock email.
+- **Cancel / Dismiss** — `DELETE /api/accounts/signin/:sessionId` or `DELETE /api/accounts/bulk/:id`.
 
 ### Three Rotation Strategies
 - **Priority Waterfall *(Default)***: Routes through your top-priority account until it reaches **94%** (`47.0 GiB`), then hot-swaps to `#2 → #3 → #N` with drag-and-drop ordering.
@@ -186,6 +218,18 @@ When an inbound is exposed via **Cloudflare Tunnel**, FoxRouter automatically:
 - Rewrites all client share URIs, QR codes, Base64 subscriptions, and Clash/Mihomo YAML profiles to external `TLS :443` (`security=tls&sni=sub.yourdomain.com&alpn=h2,http/1.1&fp=firefox`).
 - Multiplies subscription links across your configured **Clean Cloudflare Anycast IPs** for maximum ISP resilience.
 
+### Domain works on IP but shows Cloudflare Error `1003` / `1033`?
+
+`1003 — Direct IP access not allowed` means Cloudflare received a request whose `Host` is a raw IP (or a hostname with **no proxied DNS record**), and `1033` means the domain's proxied `CNAME` points at `<tunnel-id>.cfargotunnel.com` while **no healthy `cloudflared` connector** is attached to that tunnel. FoxRouter now handles both automatically:
+
+| Symptom | Root cause | Automatic fix |
+| :--- | :--- | :--- |
+| Domain → `1003`, `http://<IP>:3000` works | DNS record is DNS-only (grey cloud) / points at the VPS IP without the orange cloud, so the browser falls back to raw-IP requests | **Save & Sync** deletes conflicting `A`/`AAAA`/`TXT` records on the hostname and creates a **proxied** record. In `cdn_origin_lock` mode it creates a **proxied `A` record (orange cloud) → VPS public IP**. |
+| Domain → `1033` / `502`, tunnel silently offline | Proxied `CNAME` exists but nothing is connected to the tunnel (container restarted, `cloudflared` missing) | The panel image now **ships `cloudflared`**, re-attaches the saved tunnel on boot, detects an already-healthy `foxrouter-cloudflared` container on `127.0.0.1:20241/ready` (no double-spawn), and the CDC `CNAME` is rewritten to the current tunnel ID. |
+| Domain on a CDN (orange cloud) returns `1003`/`522` | Origin served on a port Cloudflare **does not proxy** (e.g. `:3000`) | Cloudflare proxies only `80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096`. Use `--panel-port 8080` (installer now defaults CDN mode to `8080`) or `sudo foxrouter expose-public <domain> 8080`. |
+
+The **Cloudflare** tab now shows a live **Domain Troubleshooting (Error 1003 / 1033)** card driven by `GET /api/cloudflare/domain-diagnostics`, listing each detected misconfiguration with its exact fix.
+
 ---
 
 ## 🧭 Non-Web Port Fallback Policy
@@ -216,6 +260,8 @@ FirefoxProxyRouter/
 │   ├── Dockerfile.panel        # Node 22 Slim control plane + compiled SPA (UID 10002)
 │   ├── docker-compose.yml      # Hardened 4-service stack sharing isolated loopback
 │   ├── install.sh              # Ubuntu 22.04 / 24.04 installer (BBR, UFW stealth, secrets)
+│   ├── delete.sh               # Complete uninstall (containers, volumes, images, UFW)
+│   ├── uninstall.sh            # Alias wrapper for delete.sh
 │   └── foxrouter.sh            # `sudo foxrouter` management CLI & TUI
 └── .env.example                # Documented production environment configuration
 ```

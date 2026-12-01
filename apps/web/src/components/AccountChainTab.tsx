@@ -26,6 +26,8 @@ import {
   Download,
   Upload,
   Server,
+  Clock,
+  ShieldAlert,
 } from 'lucide-react';
 import type {
   FirefoxAccount,
@@ -250,6 +252,11 @@ export function AccountChainTab({
   const [zipPreview, setZipPreview] = useState<Array<{ email: string; exists: boolean }> | null>(null);
   const [zipFile, setZipFile] = useState<File | null>(null);
 
+  // Pending / in-flight sign-in accounts (visible even after refresh or modal close)
+  const [pendingSessions, setPendingSessions] = useState<SignInSession[]>([]);
+  const [pendingBusyId, setPendingBusyId] = useState<string | null>(null);
+  const [resendBusyId, setResendBusyId] = useState<string | null>(null);
+
   // New Pool state
   const [newPoolName, setNewPoolName] = useState('Germany Pinned Pool');
   const [newPoolPort, setNewPoolPort] = useState(10811);
@@ -271,8 +278,30 @@ export function AccountChainTab({
     setBulkQueue(bulkRes.queue);
   };
 
+  const reloadPending = async () => {
+    try {
+      const [res, bulkRes] = await Promise.all([
+        api.getPendingAccounts(),
+        api.getBulkQueue().catch(() => null),
+      ]);
+      setPendingSessions(res.sessions);
+      // Keep the FULL queue (the bulk modal lists every row); the pending card filters it.
+      if (bulkRes) setBulkQueue(bulkRes.queue);
+    } catch {
+      // Ignore transient network poll error
+    }
+  };
+
   useEffect(() => {
     void reloadAll();
+    void reloadPending();
+  }, []);
+
+  // Keep pending (awaiting OTP / CAPTCHA / TOTP / failed) accounts visible at all times,
+  // even when the Add Account modal is closed or the browser was refreshed.
+  useEffect(() => {
+    const timer = setInterval(() => void reloadPending(), 4000);
+    return () => clearInterval(timer);
   }, []);
 
   // Poll active interactive sign-in session while Go foxrouter-core is negotiating Fastly PoW/CAPTCHA/FxA
@@ -292,6 +321,9 @@ export function AccountChainTab({
           setLoginPassword('');
           setOtpCode('');
           await reloadAll();
+          await reloadPending();
+        } else {
+          await reloadPending();
         }
       } catch {
         // Ignore transient network poll error
@@ -302,6 +334,58 @@ export function AccountChainTab({
       clearInterval(timer);
     };
   }, [activeSession?.sessionId, activeSession?.state]);
+
+  /** Re-attaches the Add Accounts modal to any pending session (works after refresh). */
+  const handleOpenPendingSession = async (session: SignInSession) => {
+    setPendingBusyId(session.sessionId);
+    try {
+      const fresh = await api.getSignInSession(session.sessionId);
+      setActiveSession(fresh);
+      setOtpCode('');
+      setAddTab('interactive');
+      setAddModalOpen(true);
+    } catch {
+      onNotify('warning', 'That sign-in session expired. Cancel it and add the account again.');
+    } finally {
+      setPendingBusyId(null);
+    }
+  };
+
+  const handleCancelPendingSession = async (session: SignInSession) => {
+    setPendingBusyId(session.sessionId);
+    try {
+      await api.cancelSignIn(session.sessionId);
+      if (activeSession?.sessionId === session.sessionId) {
+        setActiveSession(null);
+        setOtpCode('');
+      }
+      onNotify('info', `Dismissed pending sign-in for ${session.email}`);
+    } finally {
+      setPendingBusyId(null);
+      await reloadPending();
+    }
+  };
+
+  const handleResendPendingCode = async (session: SignInSession) => {
+    setResendBusyId(session.sessionId);
+    try {
+      const updated = await api.resendSignInCode(session.sessionId);
+      if (activeSession?.sessionId === updated.sessionId) {
+        setActiveSession(updated);
+      }
+      onNotify('info', updated.promptMessage || `Requested a fresh code for ${updated.email}`);
+    } catch (err) {
+      onNotify('warning', err instanceof Error ? err.message : 'Could not resend verification code');
+    } finally {
+      setResendBusyId(null);
+      await reloadPending();
+    }
+  };
+
+  const handleDismissBulkItem = async (id: string) => {
+    await api.cancelBulkQueueItem(id).catch(() => {});
+    await reloadPending();
+  };
 
   const handleDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event;
@@ -523,6 +607,169 @@ export function AccountChainTab({
           ))}
         </div>
       </GlassCard>
+
+      {/* Pending & Verifying Accounts — always visible, survives modal close & page refresh */}
+      {(pendingSessions.length > 0 ||
+        bulkQueue.some((q) => q.status === 'queued' || q.status === 'needs_challenge' || q.status === 'failed')) && (
+        <GlassCard>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-amber-400" />
+              <h3 className="text-sm font-semibold text-white">
+                Pending &amp; Verifying Accounts (
+                {pendingSessions.length +
+                  bulkQueue.filter(
+                    (q) => q.status === 'queued' || q.status === 'needs_challenge' || q.status === 'failed',
+                  ).length}
+                )
+              </h3>
+            </div>
+            <p className="text-xs text-slate-400">
+              Awaiting OTP, CAPTCHA, TOTP or queued — resume or dismiss any time
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            {pendingSessions.map((session) => {
+              const stateLabel: Record<string, string> = {
+                starting: 'Connecting to Mozilla…',
+                email_code: 'Awaiting 6-digit email code',
+                totp: 'Awaiting Authenticator (TOTP)',
+                unblock_code: 'Awaiting unblock code',
+                captcha: 'Awaiting image CAPTCHA',
+                failed: 'Sign-in failed',
+              };
+              const tone =
+                session.state === 'failed' ? 'rose' : session.state === 'starting' ? 'cyan' : 'amber';
+              const needsAnswer =
+                session.state === 'email_code' ||
+                session.state === 'totp' ||
+                session.state === 'unblock_code' ||
+                session.state === 'captcha';
+              return (
+                <div
+                  key={session.sessionId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/35 px-3.5 py-2.5"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <ShieldAlert
+                      className={`h-4 w-4 shrink-0 ${
+                        session.state === 'failed' ? 'text-rose-400' : 'text-amber-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-white">
+                        {maskEmail(session.email, privacyMask)}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                        <StatusPill tone={tone}>
+                          {stateLabel[session.state] ?? session.state}
+                        </StatusPill>
+                        {(session.errorMessage || session.promptMessage) && (
+                          <span className="truncate text-[11px] text-slate-400">
+                            {session.errorMessage || session.promptMessage}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {(session.state === 'email_code' || session.state === 'unblock_code') && (
+                      <button
+                        type="button"
+                        disabled={resendBusyId === session.sessionId}
+                        onClick={() => void handleResendPendingCode(session)}
+                        className="rounded-lg border border-white/12 bg-white/6 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/12 disabled:opacity-50"
+                      >
+                        {resendBusyId === session.sessionId ? 'Sending…' : 'Resend Code'}
+                      </button>
+                    )}
+                    {needsAnswer && (
+                      <button
+                        type="button"
+                        disabled={pendingBusyId === session.sessionId}
+                        onClick={() => void handleOpenPendingSession(session)}
+                        className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                      >
+                        Enter OTP / Verify
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={pendingBusyId === session.sessionId}
+                      onClick={() => void handleCancelPendingSession(session)}
+                      className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {bulkQueue
+              .filter((q) => q.status === 'queued' || q.status === 'needs_challenge' || q.status === 'failed')
+              .map((q) => (
+                <div
+                  key={q.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/35 px-3.5 py-2.5"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <Clock className="h-4 w-4 shrink-0 text-cyan-400" />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-white">{q.email}</div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                        <StatusPill
+                          tone={
+                            q.status === 'failed' ? 'rose' : q.status === 'queued' ? 'cyan' : 'amber'
+                          }
+                        >
+                          {q.status === 'needs_challenge'
+                            ? `Requires ${q.challengeType === 'captcha' ? 'Image CAPTCHA' : (q.challengeType ?? 'OTP')}`
+                            : q.status === 'queued'
+                              ? 'Queued in bulk worker'
+                              : 'Bulk sign-in failed'}
+                        </StatusPill>
+                        {q.errorText && (
+                          <span className="truncate text-[11px] text-slate-400">{q.errorText}</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {q.status === 'needs_challenge' && q.signInSessionId && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void api
+                            .getSignInSession(q.signInSessionId!)
+                            .then((s) => {
+                              setActiveSession(s);
+                              setOtpCode('');
+                              setAddTab('interactive');
+                              setAddModalOpen(true);
+                            })
+                            .catch(() => onNotify('warning', 'Challenge session expired; re-submit account.'))
+                        }
+                        className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                      >
+                        Solve Challenge
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDismissBulkItem(q.id)}
+                      className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </GlassCard>
+      )}
 
       {/* Main Split: Drag-and-Drop Waterfall Chain + Wise-Switching / Non-Web Port Policy */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">

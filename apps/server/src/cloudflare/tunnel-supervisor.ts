@@ -64,6 +64,7 @@ export class CloudflareTunnelSupervisor {
   private childProc: ChildProcess | null = null;
   private tunnelStatus: TunnelHealthStatus = 'disconnected';
   private connectedEdgePops: string[] = [];
+  private cachedPublicIp = '';
 
   constructor(
     private readonly dbContext: DatabaseContext,
@@ -278,7 +279,7 @@ export class CloudflareTunnelSupervisor {
 
     if (input.mode === 'tunnel' && encryptedTunnelToken) {
       const tokenPlain = decryptSecret(encryptedTunnelToken, this.dbContext.masterKey);
-      this.startCloudflaredConnector(tokenPlain);
+      await this.startCloudflaredConnector(tokenPlain);
     } else {
       this.stop();
     }
@@ -378,6 +379,33 @@ export class CloudflareTunnelSupervisor {
           createdAt: nowIso,
         })
         .run();
+    }
+
+    // Orange-Cloud CDN (cdn_origin_lock): create proxied A records (orange cloud) to the VPS
+    // public IP so the hostname resolves THROUGH Cloudflare instead of returning Error 1003.
+    if (cfRow.mode === 'cdn_origin_lock' && cfRow.encryptedApiToken && cfRow.zoneId) {
+      const apiToken = decryptSecret(cfRow.encryptedApiToken, this.dbContext.masterKey);
+      const publicIp = await this.resolveOriginIp();
+      if (publicIp) {
+        const uniqueHostnames = Array.from(new Set(desiredRoutes.map((r) => r.hostname)));
+        for (const hostname of uniqueHostnames) {
+          try {
+            await this.cfApi.ensureProxiedARecord({
+              apiToken,
+              zoneId: cfRow.zoneId,
+              hostname,
+              publicIp,
+            });
+          } catch {
+            // A single DNS failure must not abort the whole sync
+          }
+        }
+        this.dbContext.db
+          .update(cloudflareSettings)
+          .set({ updatedAt: nowIso })
+          .where(eq(cloudflareSettings.id, 1))
+          .run();
+      }
     }
 
     // Push remote ingress + proxied DNS CNAMEs if API Token is configured
@@ -498,10 +526,88 @@ export class CloudflareTunnelSupervisor {
     this.connectedEdgePops = [];
   }
 
-  private startCloudflaredConnector(tunnelToken: string): void {
+  /**
+   * Restarts the saved Tunnel connector on Panel boot so a proxied
+   * `<uuid>.cfargotunnel.com` CNAME never points at a dead tunnel (Cloudflare 1033).
+   */
+  async resumeSavedTunnelOnBoot(): Promise<void> {
+    const row = this.dbContext.db
+      .select()
+      .from(cloudflareSettings)
+      .where(eq(cloudflareSettings.id, 1))
+      .get();
+    if (row?.mode === 'tunnel' && row.encryptedTunnelToken) {
+      try {
+        const tokenPlain = decryptSecret(row.encryptedTunnelToken, this.dbContext.masterKey);
+        await this.startCloudflaredConnector(tokenPlain);
+      } catch {
+        // Ignore boot-time tunnel credential errors; the Panel shows `error` status.
+      }
+    }
+  }
+
+  /** Detects the dedicated `foxrouter-cloudflared` container metrics endpoint on the shared loopback. */
+  /** Resolves the origin IPv4 used for Orange-Cloud CDN `A` records. */
+  private async resolveOriginIp(): Promise<string> {
+    const envHost = (process.env.FOXROUTER_PUBLIC_HOST ?? '').trim();
+    if (/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/.test(envHost)) {
+      this.cachedPublicIp = envHost;
+      return envHost;
+    }
+    if (this.cfApi.simulationMode) {
+      // Deterministic documentation-range IP so simulation demos/tests stay offline.
+      return '203.0.113.10';
+    }
+    return this.detectPublicIp();
+  }
+
+  /**
+   * Best-effort public IPv4 of this VPS, used to build proxied `A` records in
+   * Orange-Cloud CDN (`cdn_origin_lock`) mode. Never throws.
+   */
+  private async detectPublicIp(): Promise<string> {
+    const cached = this.cachedPublicIp;
+    if (cached) return cached;
+    for (const url of ['https://api.ipify.org', 'https://icanhazip.com']) {
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+        if (!res.ok) continue;
+        const ip = (await res.text()).trim();
+        if (/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/.test(ip)) {
+          this.cachedPublicIp = ip;
+          return ip;
+        }
+      } catch {
+        // Try next resolver
+      }
+    }
+    return '';
+  }
+
+  private async isExternalCloudflaredActive(): Promise<boolean> {
+    if (this.cfApi.simulationMode) return false;
+    try {
+      const res = await fetch('http://127.0.0.1:20241/ready', {
+        signal: AbortSignal.timeout(800),
+      });
+      if (!res.ok) return false;
+      const body = (await res.json()) as { readyConnections?: number };
+      return (body.readyConnections ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private async startCloudflaredConnector(tunnelToken: string): Promise<void> {
     if (this.cfApi.simulationMode) {
       this.tunnelStatus = 'healthy';
       this.connectedEdgePops = ['ARN04 (Stockholm)', 'FRA18 (Frankfurt)', 'AMS07 (Amsterdam)'];
+      return;
+    }
+
+    // Never double-spawn a connector when the dedicated cloudflared container is already healthy.
+    if (!this.childProc && (await this.isExternalCloudflaredActive())) {
+      this.tunnelStatus = 'healthy';
       return;
     }
 

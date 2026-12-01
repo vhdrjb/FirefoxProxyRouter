@@ -241,6 +241,25 @@ class PanelApiClient {
     return this.request('/api/accounts/bulk');
   }
 
+  async cancelBulkQueueItem(id: string): Promise<void> {
+    await this.request(`/api/accounts/bulk/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** In-flight / awaiting-OTP / CAPTCHA / TOTP sign-ins plus actionable bulk queue rows. */
+  async getPendingAccounts(): Promise<{
+    sessions: SignInSession[];
+    queue: Array<{
+      id: string;
+      email: string;
+      status: string;
+      challengeType: string | null;
+      signInSessionId: string | null;
+      errorText: string | null;
+    }>;
+  }> {
+    return this.request('/api/accounts/pending');
+  }
+
   async submitBulkAccounts(entries: Array<{ email: string; password: string; poolId?: string }>): Promise<{
     queue: Array<{
       id: string;
@@ -396,6 +415,22 @@ class PanelApiClient {
       method: 'POST',
       body: JSON.stringify({ vpsPublicIp }),
     });
+  }
+
+  async getDomainDiagnostics(): Promise<{
+    mode: string;
+    tunnelStatus: string;
+    hostnames: string[];
+    cloudflareProxyPorts: number[];
+    findings: Array<{
+      code: string;
+      severity: 'error' | 'warning' | 'info';
+      title: string;
+      detail: string;
+      fix: string;
+    }>;
+  }> {
+    return this.request('/api/cloudflare/domain-diagnostics');
   }
 
   async getFirewallScript(sshPort = 22): Promise<string> {

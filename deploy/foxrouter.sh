@@ -32,8 +32,16 @@ Commands:
   restart          Restart all FoxRouter containers cleanly
   update           Pull latest git commits and rebuild containers with zero data loss
   backup           Create timestamped .tar.gz snapshot of SQLite DB, certs & Firefox tokens
-  uninstall        Stop containers and remove FoxRouter (preserves backups unless --purge)
+  uninstall        Stop containers and remove the CLI (data/volumes preserved; --purge wipes everything)
+  delete           Completely delete FoxRouter: containers, volumes, images, /opt/foxrouter,
+                   sysctl tuning & UFW rules (SSH port always kept). Supports --yes / --dry-run
   -h, --help       Show this help text
+
+Examples:
+  sudo foxrouter delete --yes               # full non-interactive wipe
+  sudo foxrouter delete --dry-run           # preview every deletion step
+  sudo foxrouter uninstall --purge --yes    # same as delete
+  sudo foxrouter uninstall                  # keep volumes & backups, only stop/remove CLI
 EOF
 }
 
@@ -353,6 +361,26 @@ cmd_backup() {
   echo "Encrypted state backup archive written to: ${out}"
 }
 
+# Fully removes FoxRouter while always preserving SSH access.
+cmd_delete() {
+  local delete_script="${INSTALL_DIR}/deploy/delete.sh"
+  if [[ ! -f "$delete_script" ]]; then
+    local self_dir
+    self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [[ -f "${self_dir}/delete.sh" ]]; then
+      delete_script="${self_dir}/delete.sh"
+    fi
+  fi
+
+  if [[ ! -f "$delete_script" ]]; then
+    echo "Error: delete.sh not found in ${INSTALL_DIR}/deploy or next to this CLI." >&2
+    echo "Download it from the repository (deploy/delete.sh) and re-run." >&2
+    exit 1
+  fi
+
+  exec bash "$delete_script" --install-dir "$INSTALL_DIR" "$@"
+}
+
 interactive_menu() {
   echo "=========================================================="
   echo "  FoxRouter Ubuntu Server Control Menu"
@@ -368,9 +396,10 @@ interactive_menu() {
   echo "  9) Restart Stack"
   echo " 10) Backup All Databases & Firefox Accounts"
   echo " 11) Update FoxRouter"
+  echo " 12) Completely Delete / Uninstall FoxRouter (containers, volumes, data)"
   echo "  0) Exit"
   echo "=========================================================="
-  read -r -p "Select an option [0-11]: " opt
+  read -r -p "Select an option [0-12]: " opt
   case "$opt" in
     1) cmd_status ;;
     2) cmd_credentials ;;
@@ -389,6 +418,17 @@ interactive_menu() {
       cd "$INSTALL_DIR"
       git pull --ff-only
       COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
+      ;;
+    12)
+      echo ""
+      echo "This permanently deletes ALL FoxRouter containers, volumes (accounts/db/certs),"
+      echo "images, ${INSTALL_DIR} and UFW rules. SSH is always preserved."
+      read -r -p "Type 'delete' to confirm: " confirm_delete
+      if [[ "$confirm_delete" == "delete" ]]; then
+        cmd_delete --yes
+      else
+        echo "Aborted."
+      fi
       ;;
     0) exit 0 ;;
     *) echo "Invalid option" >&2; exit 1 ;;
@@ -445,10 +485,29 @@ case "$1" in
   backup)
     cmd_backup
     ;;
+  delete)
+    shift
+    cmd_delete "$@"
+    ;;
   uninstall)
-    compose_cmd --profile tunnel down
-    rm -f /usr/local/bin/foxrouter
-    echo "FoxRouter containers stopped and CLI removed. Volumes preserved for safety."
+    shift
+    PURGE=0
+    PASSTHRU=()
+    for arg in "$@"; do
+      case "$arg" in
+        --purge|--delete|--all) PURGE=1 ;;
+        *) PASSTHRU+=("$arg") ;;
+      esac
+    done
+    if [[ "$PURGE" == "1" ]]; then
+      cmd_delete "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
+    else
+      compose_cmd --profile tunnel down
+      rm -f /usr/local/bin/foxrouter
+      echo "FoxRouter containers stopped and CLI removed."
+      echo "Volumes, ${INSTALL_DIR} and backups were preserved for safety."
+      echo "For a COMPLETE wipe run: sudo foxrouter delete --yes"
+    fi
     ;;
   *)
     echo "Unknown command: $1" >&2
