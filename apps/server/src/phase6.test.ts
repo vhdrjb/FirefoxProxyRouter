@@ -56,6 +56,11 @@ describe('Phase 6 — Hardened Docker Packaging, Ubuntu Installer & CLI Verifica
     expect(coreDockerContent).toContain('CGO_ENABLED=0');
     expect(panelDockerContent).toContain('USER 10002:10002');
     expect(panelDockerContent).toContain('HEALTHCHECK');
+    // cloudflared must be GUARANTEED (a Panel without it can only produce Error 1033):
+    // fail-fast version check + .deb fallback instead of a silent `|| true`.
+    expect(panelDockerContent).toContain('cloudflared --version');
+    expect(panelDockerContent).toContain('cloudflared.deb');
+    expect(panelDockerContent).not.toMatch(/-o \/usr\/local\/bin\/cloudflared && chmod \+x \/usr\/local\/bin\/cloudflared \|\| true/);
 
     // Container Fastify must bind 0.0.0.0 so Docker host 127.0.0.1:3000 port forwarding succeeds,
     // and cloudflared must default to HTTP/2 TLS (--protocol ${CLOUDFLARED_PROTOCOL:-http2}) so UDP/QUIC blocks don't cause Error 1033
@@ -181,7 +186,13 @@ describe('Phase 6 — Hardened Docker Packaging, Ubuntu Installer & CLI Verifica
 
     const cliBody = fs.readFileSync(cliScript, 'utf8');
     expect(cliBody).toContain('cmd_delete');
-    expect(cliBody).toContain('12) Completely Delete / Uninstall FoxRouter');
+    expect(cliBody).toContain('13) Completely Delete / Uninstall FoxRouter');
+    expect(cliBody).toContain('12) Start / Restart Cloudflare Tunnel Connector');
+    // 1033 recovery command + non-destructive update guard for dirty compose files
+    expect(cliBody).toContain('cmd_tunnel_start');
+    expect(cliBody).toContain('tunnel-start|tunnel-restart');
+    expect(cliBody).toContain('tunnel-start     (Re)start the cloudflared connector');
+    expect(cliBody).toContain("git diff --quiet -- deploy/docker-compose.yml");
 
     // Dry-run must succeed and must not touch the system.
     const dryOut = execFileSync(

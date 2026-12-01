@@ -531,6 +531,17 @@ describe('Phase 4 — TASK-4.3 & TASK-4.4: Cloudflare Tunnel (cloudflared) Cloak
     expect(fwRes.statusCode).toBe(200);
     expect(fwRes.body).toContain('ufw allow 2222/tcp');
     expect(fwRes.body).toContain('ZERO open public proxy or panel ports');
+    // Tunnel mode must be non-destructive and must state that UFW cannot cause 1033/502
+    expect(fwRes.body).not.toContain('ufw --force reset');
+    expect(fwRes.body).toContain('EGRESS-ONLY');
+    expect(fwRes.body).toContain('1033');
+    // ...but an explicit reset=1 still yields the destructive variant
+    const resetFw = await app.inject({
+      method: 'GET',
+      url: '/api/cloudflare/firewall-script?sshPort=2222&reset=1',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(resetFw.body).toContain('ufw --force reset');
 
     await app.close();
   });
@@ -670,6 +681,68 @@ describe('Phase 4 — TASK-4.3 & TASK-4.4: Cloudflare Tunnel (cloudflared) Cloak
     expect(diag.cloudflareProxyPorts).toContain(8080);
     expect(diag.cloudflareProxyPorts).not.toContain(3000);
     expect(diag.findings.some((f) => f.code === '1003')).toBe(true);
+
+    await app.close();
+  });
+
+
+  it('restarts the tunnel connector and reports /ready readiness (Error 1033 recovery)', async () => {
+    const dataDir = makeTempDir();
+    const { app, bootInfo } = await createServer({ dataDir });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
+    });
+    const { token } = loginRes.json<{ token: string }>();
+
+    // Configure Tunnel mode (simulation => connector reports healthy with edge PoPs)
+    const cfg = await app.inject({
+      method: 'PUT',
+      url: '/api/cloudflare/config',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        mode: 'tunnel',
+        rootDomain: 'tunnel-domain.com',
+        apiToken: 'cf_api_valid_token_1234567890',
+        accountId: 'cf-acc-001',
+        zoneId: 'cf-zone-001',
+        panelHostname: 'panel.tunnel-domain.com',
+        subHostname: 'sub.tunnel-domain.com',
+      },
+    });
+    expect(cfg.statusCode).toBe(200);
+
+    const restart = await app.inject({
+      method: 'POST',
+      url: '/api/cloudflare/tunnel/restart',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(restart.statusCode).toBe(200);
+    const body = restart.json<{
+      ok: boolean;
+      status: { tunnelStatus: string; routes: Array<{ hostname: string; localTargetUrl: string }> };
+      readiness: { readyConnections: number; originPort: number };
+    }>();
+    expect(body.ok).toBe(true);
+    expect(body.status.tunnelStatus).toBe('healthy');
+    // Ingress must point at the in-container origin port (3000), never the published host port.
+    expect(body.status.routes.find((r) => r.hostname === 'panel.tunnel-domain.com')?.localTargetUrl).toBe(
+      'http://127.0.0.1:3000',
+    );
+    expect(body.readiness.originPort).toBe(3000);
+
+    // Diagnostics expose readiness so the UI can show "Tunnel ready · N conns"
+    const diag = await app.inject({
+      method: 'GET',
+      url: '/api/cloudflare/domain-diagnostics',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(diag.statusCode).toBe(200);
+    const diagBody = diag.json<{ readiness: { readyConnections: number; originPort: number }; findings: Array<{ code: string }> }>();
+    expect(diagBody.readiness.originPort).toBe(3000);
+    expect(diagBody.findings.some((f) => f.code === '502-origin')).toBe(true);
 
     await app.close();
   });

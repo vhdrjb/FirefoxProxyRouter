@@ -59,6 +59,7 @@ export const CLOUDFLARE_IPV6_CIDRS = [
 export function generateCloudflareOriginFirewallScript(options: {
   sshPort?: number;
   mode: 'tunnel' | 'cdn_origin_lock';
+  resetExistingRules?: boolean;
 }): string {
   const sshPort = options.sshPort ?? 22;
   const lines: string[] = [
@@ -67,16 +68,25 @@ export function generateCloudflareOriginFirewallScript(options: {
     '# FoxRouter — Automated Ubuntu VPS IP Cloaking Firewall Script',
     `# Generated Mode: ${options.mode}`,
     '',
-    'ufw --force reset',
+  ];
+
+  // Tunnel mode only ever needs SSH, so a destructive `ufw --force reset` is pointless and
+  // can wipe unrelated operator rules. Default keeps it for the origin-lock profiles.
+  if (options.resetExistingRules ?? options.mode !== 'tunnel') {
+    lines.push('ufw --force reset');
+  }
+  lines.push(
     'ufw default deny incoming',
     'ufw default allow outgoing',
     `ufw allow ${sshPort}/tcp comment "FoxRouter SSH Admin Access"`,
-  ];
+  );
 
   if (options.mode === 'tunnel') {
     lines.push(
-      '# Cloudflare Tunnel (cloudflared) requires ZERO open public proxy or panel ports!',
+      '# Cloudflare Tunnel (cloudflared) is EGRESS-ONLY and requires ZERO open public proxy or panel ports.',
       '# All panel, subscription, and WS/XHTTP/gRPC V2Ray traffic traverses outbound QUIC/H2 tunnel.',
+      '# UFW cannot cause Cloudflare Error 1033 (no connector attached to the tunnel) or 502',
+      '# (origin unreachable). Verify readiness with: curl -s http://127.0.0.1:20241/ready',
     );
   } else {
     lines.push(
