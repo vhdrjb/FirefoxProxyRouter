@@ -286,14 +286,7 @@ export function App() {
                 <Menu className="h-4 w-4" />
               </button>
 
-              <StatusPill
-                tone={latestFrame?.cloudflareStealthActive ? 'emerald' : 'amber'}
-                pulse={Boolean(latestFrame?.cloudflareStealthActive)}
-              >
-                {latestFrame?.cloudflareStealthActive
-                  ? 'VPS IP Cloaked · Cloudflare Tunnel'
-                  : 'Direct VPS Socket'}
-              </StatusPill>
+              <StatusPill tone="amber">Direct VPS · DNS-only hostname</StatusPill>
 
               <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-0.5 text-xs font-mono-tabular text-slate-200">
                 Pool: {formatBytes(poolRem)} / {formatBytes(poolLim)}

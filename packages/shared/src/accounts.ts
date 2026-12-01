@@ -36,6 +36,7 @@ export const FirefoxAccountSchema = z.object({
 export type FirefoxAccount = z.infer<typeof FirefoxAccountSchema>;
 
 export const WiseSwitchStrategySchema = z.enum([
+  'capacity_only',
   'waterfall',
   'earliest_reset',
   'balanced',
@@ -43,8 +44,8 @@ export const WiseSwitchStrategySchema = z.enum([
 export type WiseSwitchStrategy = z.infer<typeof WiseSwitchStrategySchema>;
 
 export const WiseSwitchPolicySchema = z.object({
-  thresholdPercent: z.number().min(50).max(99).default(94),
-  strategy: WiseSwitchStrategySchema.default('waterfall'),
+  thresholdPercent: z.number().min(50).max(100).default(100),
+  strategy: WiseSwitchStrategySchema.default('capacity_only'),
   balancedRotationGb: z.number().min(1).max(45).default(5),
   autoRecoverOnReset: z.boolean().default(true),
   allowLastAccountTo100Percent: z.boolean().default(true),
@@ -59,6 +60,7 @@ export const SwitchReasonSchema = z.enum([
   'earliest_reset_optimization',
   'balanced_slice_rotation',
   'manual_override',
+  'initial_assignment',
   'auth_failure',
   'upstream_error',
   'account_disabled',

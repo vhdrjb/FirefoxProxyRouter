@@ -29,8 +29,6 @@ export interface CreateInboundInput {
   realityShortId?: string;
   realityDest?: string;
   targetPoolId?: string;
-  cloudflareExposure?: 'off' | 'tunnel' | 'cdn';
-  cloudflareHostname?: string;
   totalBytes?: number;
   expiryTime?: number;
   enable?: boolean;
@@ -171,7 +169,7 @@ export class ThreeXUiBridge {
       remark: input.remark,
       tag,
       enable: input.enable ?? true,
-      listen: input.listen ?? (input.cloudflareExposure === 'tunnel' ? '127.0.0.1' : '0.0.0.0'),
+      listen: input.listen ?? '0.0.0.0',
       port: input.port,
       protocol: input.protocol,
       transport: input.transport ?? 'tcp',
@@ -183,8 +181,6 @@ export class ThreeXUiBridge {
       realityShortId: input.realityShortId ?? '',
       realityDest: input.realityDest ?? '',
       targetPoolId: input.targetPoolId ?? 'pool-default',
-      cloudflareExposure: input.cloudflareExposure ?? 'off',
-      cloudflareHostname: input.cloudflareHostname ?? '',
       upBytes: 0,
       downBytes: 0,
       totalBytes: input.totalBytes ?? 0,
@@ -472,6 +468,18 @@ export class ThreeXUiBridge {
     await this.request3xUi('/panel/api/server/restartXrayService', { method: 'POST' });
   }
 
+  /** Move legacy Tunnel-mode inbounds from loopback to public binding for direct DNS/IP service. */
+  async exposeLegacyLoopbackInbounds(): Promise<number> {
+    const inbounds = await this.listInbounds();
+    let changed = 0;
+    for (const inbound of inbounds) {
+      if (inbound.listen !== '127.0.0.1' && inbound.listen !== 'localhost') continue;
+      await this.updateInbound(inbound.id, { listen: '0.0.0.0' });
+      changed++;
+    }
+    return changed;
+  }
+
   /** Helper for Phase 4 SQLite Importer & tests to replace or merge full inbound objects */
   seedOrReplaceInbound(inbound: V2RayInbound): V2RayInbound {
     const parsed = V2RayInboundSchema.parse(inbound);
@@ -631,8 +639,6 @@ export class ThreeXUiBridge {
       realityShortId: String(shortIds[0] ?? ''),
       realityDest: String(realitySettings?.dest ?? ''),
       targetPoolId: 'pool-default',
-      cloudflareExposure: 'off',
-      cloudflareHostname: '',
       upBytes: Number(raw.up ?? 0),
       downBytes: Number(raw.down ?? 0),
       totalBytes: Number(raw.total ?? 0),

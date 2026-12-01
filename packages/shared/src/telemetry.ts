@@ -36,7 +36,6 @@ export const LiveTelemetryFrameSchema = z.object({
   exitCountryCode: z.string().nullable(),
   exitCity: z.string().nullable(),
   exitLatencyMs: z.number().nonnegative().nullable(),
-  cloudflareStealthActive: z.boolean(),
   poolSummary: PoolCapacitySummarySchema,
   vpsHealth: VpsSystemHealthSchema,
 });

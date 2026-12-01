@@ -14,12 +14,38 @@ export class SettingsRepository {
   constructor(private readonly ctx: DatabaseContext) {}
 
   getWiseSwitchPolicy(): WiseSwitchPolicy {
-    return this.readValidated('wise_switch_policy', WiseSwitchPolicySchema, {});
+    const policy = this.readValidated('wise_switch_policy', WiseSwitchPolicySchema, {});
+
+    // Upgrade the exact pre-capacity-only defaults, but preserve any user-customized policy.
+    // Existing installs persist seeded defaults in SQLite, so schema defaults alone are not enough.
+    const migrationMarker = this.ctx.db
+      .select()
+      .from(systemSettings)
+      .where(eq(systemSettings.key, 'wise_switch_capacity_default_migrated'))
+      .get();
+    const matchesLegacyDefaults =
+      !migrationMarker &&
+      policy.strategy === 'waterfall' &&
+      policy.thresholdPercent === 94 &&
+      policy.balancedRotationGb === 5 &&
+      policy.autoRecoverOnReset &&
+      policy.allowLastAccountTo100Percent &&
+      policy.lowPoolAlertGb === 20 &&
+      policy.cooldownMinutesOnTransientError === 15;
+    if (matchesLegacyDefaults) {
+      const upgraded = WiseSwitchPolicySchema.parse({});
+      this.upsertJson('wise_switch_policy', upgraded);
+      this.upsertJson('wise_switch_capacity_default_migrated', true);
+      return upgraded;
+    }
+
+    return policy;
   }
 
   saveWiseSwitchPolicy(input: WiseSwitchPolicy): WiseSwitchPolicy {
     const validated = WiseSwitchPolicySchema.parse(input);
     this.upsertJson('wise_switch_policy', validated);
+    this.upsertJson('wise_switch_capacity_default_migrated', true);
     return validated;
   }
 

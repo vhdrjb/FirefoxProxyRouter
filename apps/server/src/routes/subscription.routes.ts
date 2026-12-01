@@ -46,29 +46,16 @@ export async function registerSubscriptionRoutes(
       return reply.code(404).send({ error: 'Subscription not found or inactive' });
     }
 
-    const cfRow = deps.dbContext.db
-      .select()
+    const dnsConfig = deps.dbContext.db
+      .select({ mode: cloudflareSettings.mode, panelHostname: cloudflareSettings.panelHostname })
       .from(cloudflareSettings)
-      .where(eq(cloudflareSettings.id, 1))
       .get();
-
-    let cleanIps: string[] = [];
-    if (cfRow?.cleanIpsJson) {
-      try {
-        cleanIps = JSON.parse(cfRow.cleanIpsJson) as string[];
-      } catch {
-        cleanIps = [];
-      }
-    }
-
     const fallbackPublicHost =
-      process.env.FOXROUTER_PUBLIC_HOST ??
+      (dnsConfig?.mode === 'direct_dns' ? dnsConfig.panelHostname : '') ||
+      process.env.FOXROUTER_PUBLIC_HOST ||
       (hostHeader.split(':')[0] || '127.0.0.1');
 
-    const linkOptions = {
-      publicHost: fallbackPublicHost,
-      cleanCloudflareIps: cleanIps,
-    };
+    const linkOptions = { publicHost: fallbackPublicHost };
 
     const userInfoHeader = buildSubscriptionUserinfoHeader(matchedItems.map((m) => m.client));
     reply.header('Subscription-Userinfo', userInfoHeader);

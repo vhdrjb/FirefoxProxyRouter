@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CLOUDFLARE_TUNNEL_TRANSPORTS,
   CloudflareConfigSchema,
   FIREFOX_DEFAULT_QUOTA_BYTES,
   FirefoxAccountSchema,
@@ -30,13 +29,13 @@ describe('@foxrouter/shared domain schemas', () => {
     expect(parsed.enabled).toBe(true);
   });
 
-  it('enforces WiseSwitchPolicy threshold bounds (50..99%)', () => {
+  it('defaults Wise-Switch to capacity-exhausted rotation and allows a 100% threshold', () => {
     const defaults = WiseSwitchPolicySchema.parse({});
-    expect(defaults.thresholdPercent).toBe(94);
-    expect(defaults.strategy).toBe('waterfall');
+    expect(defaults.thresholdPercent).toBe(100);
+    expect(defaults.strategy).toBe('capacity_only');
 
     expect(() => WiseSwitchPolicySchema.parse({ thresholdPercent: 40 })).toThrow();
-    expect(() => WiseSwitchPolicySchema.parse({ thresholdPercent: 100 })).toThrow();
+    expect(WiseSwitchPolicySchema.parse({ thresholdPercent: 100 }).thresholdPercent).toBe(100);
   });
 
   it('locks ProxyPoolSchema listenHost to 127.0.0.1 for VPS host route safety', () => {
@@ -63,7 +62,6 @@ describe('@foxrouter/shared domain schemas', () => {
   it('validates 3x-ui V2Ray protocols, Mozilla port constants, and NonWebPortPolicy', () => {
     expect(MOZILLA_ALLOWED_TCP_PORTS).toBe('80,443,8080,8443');
     expect(MOZILLA_ALLOWED_UDP_PORTS).toContain('49152-65534');
-    expect(CLOUDFLARE_TUNNEL_TRANSPORTS).toEqual(['ws', 'xhttp', 'httpupgrade', 'grpc']);
 
     const policy = NonWebPortPolicySchema.parse({ mode: 'warp_fallback' });
     expect(policy.blockPrivateRanges).toBe(true);
@@ -77,20 +75,20 @@ describe('@foxrouter/shared domain schemas', () => {
       protocol: 'vless',
       transport: 'xhttp',
       security: 'none',
-      cloudflareExposure: 'tunnel',
-      cloudflareHostname: 'edge.example.com',
     });
-    expect(inbound.cloudflareExposure).toBe('tunnel');
+    expect(inbound.listen).toBe('127.0.0.1');
   });
 
   it('validates x-ui.db migration preview & Cloudflare config contracts', () => {
     const cf = CloudflareConfigSchema.parse({
-      mode: 'tunnel',
+      mode: 'direct_dns',
       rootDomain: 'example.com',
-      tunnelStatus: 'healthy',
-      connectedEdgePops: ['ARN', 'FRA'],
+      panelHostname: 'panel.example.com',
+      publicIp: '198.51.100.42',
+      dnsOnly: true,
     });
-    expect(cf.vpsIpHiddenVerified).toBe(false);
+    expect(cf.dnsOnly).toBe(true);
+    expect(cf.publicIp).toBe('198.51.100.42');
 
     const preview = XuiMigrationPreviewSchema.parse({
       previewId: 'prev-123',
@@ -100,8 +98,6 @@ describe('@foxrouter/shared domain schemas', () => {
       totalInbounds: 2,
       totalClients: 15,
       totalPreservedTrafficBytes: 9876543210,
-      tunnelCompatibleCount: 1,
-      directRequiredCount: 1,
       inbounds: [
         {
           sourceId: 1,
@@ -116,8 +112,6 @@ describe('@foxrouter/shared domain schemas', () => {
           clientCount: 10,
           upBytes: 1000,
           downBytes: 2000,
-          tunnelCompatibility: 'tunnel_compatible',
-          tunnelCompatibilityReason: 'WebSocket is natively supported over Cloudflare Tunnel',
           hasPortConflict: false,
           preserveKeysSummary: '10 client UUIDs & subIds preserved',
         },
@@ -133,7 +127,6 @@ describe('@foxrouter/shared domain schemas', () => {
     });
 
     expect(preview.detectedSchemaVersion).toBe('v3');
-    expect(preview.inbounds[0]?.tunnelCompatibility).toBe('tunnel_compatible');
   });
 
   it('validates LiveTelemetryFrameSchema', () => {
@@ -150,7 +143,6 @@ describe('@foxrouter/shared domain schemas', () => {
       exitCountryCode: 'nl',
       exitCity: 'Amsterdam',
       exitLatencyMs: 19,
-      cloudflareStealthActive: true,
       poolSummary: {
         totalAccounts: 6,
         healthyAccounts: 5,
@@ -171,6 +163,5 @@ describe('@foxrouter/shared domain schemas', () => {
       },
     });
 
-    expect(frame.cloudflareStealthActive).toBe(true);
   });
 });

@@ -45,7 +45,7 @@ export function LoginScreen({
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">FoxRouter Aurora</h1>
             <p className="text-xs text-slate-400">
-              Firefox VPN Wise-Switch · 3x-ui · Cloudflare Stealth
+              Firefox VPN Wise-Switch · 3x-ui · Direct DNS
             </p>
           </div>
         </div>

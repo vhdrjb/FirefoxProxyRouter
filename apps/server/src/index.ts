@@ -18,7 +18,7 @@ import {
   CloudflareApiOptions,
   CloudflareApiService,
 } from './cloudflare/cloudflare-api.service.js';
-import { CloudflareTunnelSupervisor } from './cloudflare/tunnel-supervisor.js';
+import { CloudflareDnsService } from './cloudflare/cloudflare-dns.service.js';
 import {
   BootstrapCredentialsResult,
   bootstrapDefaults,
@@ -52,7 +52,7 @@ export interface ServerInstance {
   telemetry: TelemetryCollector;
   migrationExecutor: XuiMigrationExecutor;
   cfApi: CloudflareApiService;
-  cfTunnelSupervisor: CloudflareTunnelSupervisor;
+  cloudflareDnsService: CloudflareDnsService;
   bootInfo: BootstrapCredentialsResult;
 }
 
@@ -78,11 +78,7 @@ export async function createServer(
     threeXUiBridge,
   );
   const cfApi = new CloudflareApiService(options.cloudflareOptions);
-  const cfTunnelSupervisor = new CloudflareTunnelSupervisor(
-    dbContext,
-    cfApi,
-    threeXUiBridge,
-  );
+  const cloudflareDnsService = new CloudflareDnsService(dbContext, cfApi);
 
   const app = Fastify({
     logger: process.env.NODE_ENV !== 'test',
@@ -112,7 +108,7 @@ export async function createServer(
   app.get('/api/health', async () => {
     const policy = settingsRepo.getWiseSwitchPolicy();
     const portPolicy = settingsRepo.getNonWebPortPolicy();
-    const cfStatus = await cfTunnelSupervisor.getStatus();
+    const cfStatus = await cloudflareDnsService.getStatus();
     return {
       ok: true,
       service: 'foxrouter-server',
@@ -137,7 +133,7 @@ export async function createServer(
     dbContext,
     migrationExecutor,
     cfApi,
-    cfTunnelSupervisor,
+    cloudflareDnsService,
   });
 
   await registerSubscriptionRoutes(app, {
@@ -177,7 +173,7 @@ export async function createServer(
       threeXUiBridge,
       wiseSwitcher,
       telemetry,
-      cfTunnelSupervisor,
+      cloudflareDnsService,
     });
   }
 
@@ -188,8 +184,11 @@ export async function createServer(
       .catch(() => {
         // Core may still be warming up on container start
       });
-    cfTunnelSupervisor.resumeSavedTunnelOnBoot().catch(() => {
-      // Ignore boot tunnel resume failure
+    cloudflareDnsService.syncSavedDns().catch(() => {
+      // Preserve panel startup if Cloudflare DNS API is temporarily unavailable.
+    });
+    threeXUiBridge.exposeLegacyLoopbackInbounds().catch(() => {
+      // A temporary 3x-ui outage must not block panel startup.
     });
     wiseSwitcher.start(3000);
     telemetry.start(2000);
@@ -199,7 +198,6 @@ export async function createServer(
     if (stopDemoWave) stopDemoWave();
     wiseSwitcher.stop();
     telemetry.stop();
-    cfTunnelSupervisor.stop();
     dbContext.close();
   });
 
@@ -213,7 +211,7 @@ export async function createServer(
     telemetry,
     migrationExecutor,
     cfApi,
-    cfTunnelSupervisor,
+    cloudflareDnsService,
     bootInfo,
   };
 }
@@ -221,7 +219,7 @@ export async function createServer(
 export * from './bridges/firefox-core.bridge.js';
 export * from './bridges/threexui.bridge.js';
 export * from './cloudflare/cloudflare-api.service.js';
-export * from './cloudflare/tunnel-supervisor.js';
+export * from './cloudflare/cloudflare-dns.service.js';
 export * from './engine/wise-switcher.js';
 export * from './engine/xray-routing-compiler.js';
 export * from './engine/telemetry.js';

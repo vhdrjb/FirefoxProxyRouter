@@ -2,7 +2,7 @@
   "name": "firefox-proxy-router",
   "version": "0.4.0",
   "private": true,
-  "description": "Ubuntu VPS Mozilla Firefox VPN Multi-Account Proxy Router with Zero-TUN Go Core, 3x-ui V2Ray Protocols, Zero-Reconfig x-ui.db Migration, Cloudflare Tunnel VPS IP Cloaking, and Aurora Web Control Panel",
+  "description": "Ubuntu VPS Mozilla Firefox VPN Multi-Account Proxy Router with Zero-TUN Go Core, 3x-ui V2Ray Protocols, Zero-Reconfig x-ui.db Migration, DNS-only VPS domain access, and Aurora Web Control Panel",
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
@@ -19,7 +19,6 @@
     "firefox-vpn",
     "proxy-router",
     "socks5",
-    "cloudflare-tunnel",
     "vless",
     "reality",
     "ubuntu-vps",

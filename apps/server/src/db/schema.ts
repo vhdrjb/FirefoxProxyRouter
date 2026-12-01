@@ -129,18 +129,6 @@ export const cloudflareSettings = sqliteTable('cloudflare_settings', {
   updatedAt: text('updated_at').notNull(),
 });
 
-export const cloudflareRoutes = sqliteTable('cloudflare_routes', {
-  id: text('id').primaryKey(),
-  serviceType: text('service_type').notNull(), // panel | subscription | v2ray_inbound
-  hostname: text('hostname').notNull(),
-  pathPrefix: text('path_prefix').notNull().default(''),
-  localTargetUrl: text('local_target_url').notNull(),
-  http2Origin: integer('http2_origin', { mode: 'boolean' }).notNull().default(false),
-  inboundId: integer('inbound_id'),
-  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
-  createdAt: text('created_at').notNull(),
-});
-
 export const migrationRuns = sqliteTable('migration_runs', {
   id: text('id').primaryKey(),
   importedAt: text('imported_at').notNull(),

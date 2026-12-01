@@ -134,8 +134,8 @@ describe('Phase 1 — SQLite WAL Database & Drizzle Repositories', () => {
     ctx.db
       .update(cloudflareSettings)
       .set({
-        mode: 'tunnel',
-        rootDomain: 'stealth.example.com',
+        mode: 'direct_dns',
+        rootDomain: 'panel.example.com',
         encryptedApiToken: encryptSecret(cfApiToken, ctx.masterKey),
       })
       .where(eq(cloudflareSettings.id, 1))
@@ -192,6 +192,31 @@ describe('Phase 1 — SQLite WAL Database & Drizzle Repositories', () => {
     ctx.close();
   });
 
+  it('migrates only the old seeded Wise-Switch defaults and preserves later user choices', () => {
+    const ctx = createDatabaseContext({ dataDir: makeTempDir() });
+    const legacyDefaults = {
+      thresholdPercent: 94,
+      strategy: 'waterfall',
+      balancedRotationGb: 5,
+      autoRecoverOnReset: true,
+      allowLastAccountTo100Percent: true,
+      lowPoolAlertGb: 20,
+      cooldownMinutesOnTransientError: 15,
+    } as const;
+    ctx.sqlite
+      .prepare('UPDATE system_settings SET value_json = ? WHERE key = ?')
+      .run(JSON.stringify(legacyDefaults), 'wise_switch_policy');
+
+    const settings = new SettingsRepository(ctx);
+    expect(settings.getWiseSwitchPolicy().strategy).toBe('capacity_only');
+    expect(settings.getWiseSwitchPolicy().thresholdPercent).toBe(100);
+
+    settings.saveWiseSwitchPolicy(legacyDefaults);
+    expect(settings.getWiseSwitchPolicy().strategy).toBe('waterfall');
+    expect(settings.getWiseSwitchPolicy().thresholdPercent).toBe(94);
+    ctx.close();
+  });
+
   it('boots Fastify /api/health cleanly against SQLite context', async () => {
     const dataDir = makeTempDir();
     const { app } = await createServer({ dataDir });
@@ -208,7 +233,7 @@ describe('Phase 1 — SQLite WAL Database & Drizzle Repositories', () => {
       nonWebPortMode: string;
     };
     expect(body.ok).toBe(true);
-    expect(body.wiseSwitchThresholdPercent).toBe(94);
+    expect(body.wiseSwitchThresholdPercent).toBe(100);
     expect(body.nonWebPortMode).toBe('strict_block');
 
     await app.close();

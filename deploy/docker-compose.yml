@@ -3,9 +3,8 @@
 # Architecture & Host-Safety Invariants:
 #  1. `firefox-core` runs with `cap_drop: ["ALL"]`, `no-new-privileges:true`, and ZERO /dev/net/tun
 #     devices — mathematically guaranteeing host Ubuntu SSH & incoming V2Ray sockets are NEVER hijacked.
-#  2. `firefox-core`, `xui-engine`, `cloudflared`, and `foxrouter-panel` share the `foxrouter-loopback`
-#     network namespace (`network_mode: "service:foxrouter-panel"` or host loopback) so Xray connects
-#     directly to `127.0.0.1:10810..1081N` with zero external port exposure!
+#  2. The panel, `firefox-core`, and `xui-engine` use host networking so Xray inbounds listen
+#     directly on the VPS; SOCKS/API dependencies remain loopback-only and UFW controls ingress.
 
 name: firefox-proxy-router
 
@@ -17,14 +16,15 @@ services:
     image: foxrouter/panel:latest
     container_name: foxrouter-panel
     restart: unless-stopped
+    network_mode: host
     security_opt:
       - no-new-privileges:true
     environment:
       NODE_ENV: production
-      # Must bind 0.0.0.0 inside the container so Docker port forwarding from host 127.0.0.1:3000 reaches Fastify;
-      # external/loopback host exposure is strictly governed by `ports:` below (`FOXROUTER_BIND_HOST`).
-      HOST: 0.0.0.0
-      PORT: 3000
+      # Host networking lets Fastify and provisioned V2Ray inbounds listen directly on the VPS;
+      # UFW governs inbound reachability.
+      HOST: ${FOXROUTER_BIND_HOST:-0.0.0.0}
+      PORT: ${FOXROUTER_PANEL_PORT:-3000}
       FOXROUTER_DATA_DIR: /var/lib/foxrouter-panel
       FOXROUTER_MASTER_KEY: ${FOXROUTER_MASTER_KEY}
       FOXROUTER_ADMIN_USER: ${FOXROUTER_ADMIN_USER:-admin}
@@ -36,9 +36,6 @@ services:
       THREEXUI_USERNAME: ${THREEXUI_USERNAME:-admin}
       THREEXUI_PASSWORD: ${THREEXUI_PASSWORD}
       FOXROUTER_PUBLIC_HOST: ${FOXROUTER_PUBLIC_HOST:-}
-    ports:
-      # Bound to 127.0.0.1 by default when cloaked behind Cloudflare Tunnel (`cloudflared`)
-      - "${FOXROUTER_BIND_HOST:-127.0.0.1}:${FOXROUTER_PANEL_PORT:-3000}:3000"
     volumes:
       - panel_data:/var/lib/foxrouter-panel
 
@@ -49,8 +46,8 @@ services:
     image: foxrouter/firefox-core:latest
     container_name: foxrouter-firefox-core
     restart: unless-stopped
-    # Shares loopback (127.0.0.1) with foxrouter-panel, xui-engine, and cloudflared — zero public ports!
-    network_mode: "service:foxrouter-panel"
+    # Direct listeners share the VPS network; the core's SOCKS/API ports bind only to loopback.
+    network_mode: host
     depends_on:
       - foxrouter-panel
     cap_drop:
@@ -78,7 +75,7 @@ services:
     image: ghcr.io/mhsanaei/3x-ui:latest
     container_name: foxrouter-xui-engine
     restart: unless-stopped
-    network_mode: "service:foxrouter-panel"
+    network_mode: host
     depends_on:
       - foxrouter-panel
       - firefox-core
@@ -87,30 +84,6 @@ services:
     volumes:
       - xui_db:/etc/x-ui
       - xui_certs:/root/cert
-
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: foxrouter-cloudflared
-    restart: unless-stopped
-    network_mode: "service:foxrouter-panel"
-    depends_on:
-      - foxrouter-panel
-    profiles:
-      - tunnel
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    command:
-      - "tunnel"
-      - "--no-autoupdate"
-      - "--protocol"
-      - "${CLOUDFLARED_PROTOCOL:-http2}"
-      - "--metrics"
-      - "127.0.0.1:20241"
-      - "run"
-      - "--token"
-      - "${CLOUDFLARE_TUNNEL_TOKEN:-}"
 
 volumes:
   panel_data:

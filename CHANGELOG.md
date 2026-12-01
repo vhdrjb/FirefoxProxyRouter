@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+- Removed Cloudflare Tunnel services, ingress provisioning, and Tunnel-specific client link rewriting.
+- Domain configuration now creates DNS-only A records pointing to the VPS public IPv4; direct V2Ray inbounds use their actual VPS port.
+- Switched deployment to host networking for direct inbound listeners; UFW controls public ports and preserves SSH.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

@@ -1,10 +1,8 @@
 import { V2RayClient, V2RayInbound } from '@foxrouter/shared';
 
 export interface LinkGeneratorEndpointOptions {
-  /** Fallback VPS IP or hostname when Cloudflare exposure is 'off' */
+  /** VPS public IPv4 or DNS-only hostname */
   publicHost: string;
-  /** Optional Cloudflare Clean IP/CNAME list for extra anti-censorship endpoints */
-  cleanCloudflareIps?: string[];
 }
 
 export interface GeneratedClientLink {
@@ -25,25 +23,9 @@ interface ResolvedExternalEndpoint {
 function resolveEndpoint(
   inbound: V2RayInbound,
   options: LinkGeneratorEndpointOptions,
-  overrideConnectHost?: string,
 ): ResolvedExternalEndpoint {
-  const isCloudflare =
-    (inbound.cloudflareExposure === 'tunnel' || inbound.cloudflareExposure === 'cdn') &&
-    inbound.cloudflareHostname.trim().length > 0;
-
-  if (isCloudflare) {
-    const cfHost = inbound.cloudflareHostname.trim();
-    return {
-      connectHost: overrideConnectHost ?? cfHost,
-      connectPort: 443,
-      effectiveSecurity: 'tls',
-      effectiveSni: cfHost,
-      hostHeader: cfHost,
-    };
-  }
-
   return {
-    connectHost: overrideConnectHost ?? options.publicHost,
+    connectHost: options.publicHost,
     connectPort: inbound.port,
     effectiveSecurity: inbound.security,
     effectiveSni: inbound.sni || options.publicHost,
@@ -83,27 +65,7 @@ export function generateClientShareLinks(
   const baseLabel = `${inbound.remark}-${client.email}`;
 
   const primary = buildSingleLink(inbound, client, options, baseLabel);
-  if (primary) {
-    results.push(primary);
-  }
-
-  // If inbound is exposed via Cloudflare Tunnel or CDN and clean Cloudflare IPs are configured,
-  // emit bonus Clean-IP share links automatically!
-  const isCf =
-    (inbound.cloudflareExposure === 'tunnel' || inbound.cloudflareExposure === 'cdn') &&
-    inbound.cloudflareHostname.trim().length > 0;
-
-  if (isCf && options.cleanCloudflareIps && options.cleanCloudflareIps.length > 0) {
-    for (let i = 0; i < options.cleanCloudflareIps.length; i++) {
-      const cleanIp = options.cleanCloudflareIps[i]!.trim();
-      if (!cleanIp) continue;
-      const cleanLabel = `${baseLabel}-CF-${i + 1}`;
-      const alt = buildSingleLink(inbound, client, options, cleanLabel, cleanIp);
-      if (alt) {
-        results.push(alt);
-      }
-    }
-  }
+  if (primary) results.push(primary);
 
   return results;
 }
@@ -113,9 +75,8 @@ function buildSingleLink(
   client: V2RayClient,
   options: LinkGeneratorEndpointOptions,
   label: string,
-  overrideConnectHost?: string,
 ): GeneratedClientLink | null {
-  const ep = resolveEndpoint(inbound, options, overrideConnectHost);
+  const ep = resolveEndpoint(inbound, options);
   const tagFragment = encodeURIComponent(label);
   const urlHost = formatHostForUrl(ep.connectHost);
   const rawSettings = safeParseJson(inbound.rawSettingsJson);
@@ -372,22 +333,8 @@ export function generateClashMetaYaml(
 
   for (const { inbound, client } of items) {
     if (!inbound.enable || !client.enable) continue;
-    const isCf =
-      (inbound.cloudflareExposure === 'tunnel' || inbound.cloudflareExposure === 'cdn') &&
-      inbound.cloudflareHostname.trim().length > 0;
-    const hostTargets: Array<{ suffix: string; overrideHost?: string }> = [{ suffix: '' }];
-    if (isCf && options.cleanCloudflareIps && options.cleanCloudflareIps.length > 0) {
-      options.cleanCloudflareIps.forEach((ip, idx) => {
-        const trimmed = ip.trim();
-        if (trimmed) {
-          hostTargets.push({ suffix: `-CF-${idx + 1}`, overrideHost: trimmed });
-        }
-      });
-    }
-
-    for (const target of hostTargets) {
-      const ep = resolveEndpoint(inbound, options, target.overrideHost);
-      const name = `${inbound.remark}-${client.email}${target.suffix}`;
+    const ep = resolveEndpoint(inbound, options);
+    const name = `${inbound.remark}-${client.email}`;
 
       if (inbound.protocol === 'vless') {
         const entry: ClashProxyEntry = {
@@ -470,7 +417,6 @@ export function generateClashMetaYaml(
           sni: ep.effectiveSni || ep.connectHost,
         });
       }
-    }
   }
 
   const proxyLines = proxies.map((p) => `  - ${JSON.stringify(p)}`);

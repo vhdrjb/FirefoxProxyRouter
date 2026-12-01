@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Users,
-  CloudLightning,
   Cpu,
   Flame,
   Globe,
@@ -38,16 +37,12 @@ export function TrafficPipelineGraph({ frame, lastSwitchPulseAt, nonWebPortMode 
         'Supports every 3x-ui protocol simultaneously with zero client config changes after x-ui.db import.',
     },
     {
-      title: frame?.cloudflareStealthActive ? 'Cloudflare Tunnel' : 'Edge Ingress',
-      sub: frame?.cloudflareStealthActive ? 'Zero Open VPS Ports' : 'Direct Socket Mode',
-      badge: frame?.cloudflareStealthActive ? 'AS13335 Cloaked' : 'Direct Port',
-      icon: CloudLightning,
-      accent: frame?.cloudflareStealthActive
-        ? 'from-amber-500/22 to-orange-600/20 border-amber-400/35 text-amber-300'
-        : 'from-slate-500/20 to-slate-700/20 border-white/15 text-slate-300',
-      detail: frame?.cloudflareStealthActive
-        ? 'Outbound QUIC/H2 cloudflared tunnel hides your Ubuntu VPS IP behind Cloudflare Anycast.'
-        : 'Enable Cloudflare Tunnel in the Cloudflare Shield tab to hide your VPS public IP.',
+      title: 'Direct DNS Ingress',
+      sub: 'DNS-only A record → VPS public IP',
+      badge: 'Public IP exposed',
+      icon: Globe,
+      accent: 'from-slate-500/20 to-slate-700/20 border-white/15 text-slate-300',
+      detail: 'Hostnames resolve directly to the VPS. Cloudflare proxy and tunnel transport are disabled.',
     },
     {
       title: '3x-ui Xray Core',

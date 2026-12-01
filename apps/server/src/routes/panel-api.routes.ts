@@ -591,21 +591,14 @@ export async function registerPanelApiRoutes(
   // --- V2Ray Inbounds, Clients, Share Links & Routing Policy ---
   app.get('/api/inbounds', { preHandler: requireAdmin }, async (req) => {
     const inbounds = await threeXUiBridge.listInbounds();
-    const cfRow = dbContext.db
-      .select()
+    const dnsConfig = dbContext.db
+      .select({ mode: cloudflareSettings.mode, panelHostname: cloudflareSettings.panelHostname })
       .from(cloudflareSettings)
-      .where(eq(cloudflareSettings.id, 1))
       .get();
-    let cleanIps: string[] = [];
-    if (cfRow?.cleanIpsJson) {
-      try {
-        cleanIps = JSON.parse(cfRow.cleanIpsJson) as string[];
-      } catch {
-        cleanIps = [];
-      }
-    }
     const publicHost =
-      process.env.FOXROUTER_PUBLIC_HOST ?? (req.headers.host?.split(':')[0] || '127.0.0.1');
+      (dnsConfig?.mode === 'direct_dns' ? dnsConfig.panelHostname : '') ||
+      process.env.FOXROUTER_PUBLIC_HOST ||
+      (req.headers.host?.split(':')[0] || '127.0.0.1');
 
     const enriched = inbounds.map((inb) => ({
       ...inb,
@@ -613,7 +606,6 @@ export async function registerPanelApiRoutes(
         ...c,
         links: generateClientShareLinks(inb, c, {
           publicHost,
-          cleanCloudflareIps: cleanIps,
         }),
       })),
     }));
@@ -825,15 +817,6 @@ export async function registerPanelApiRoutes(
         service: '3x-ui/xray',
         level: 'INFO',
         message: `Compiled SSRF-safe Xray routing rules -> Mozilla TCP (80,443,8080,8443) & UDP routed to firefox-pool-default`,
-      },
-      {
-        id: 'log-cf-edge',
-        timestamp: new Date(now - 15000).toISOString(),
-        service: 'cloudflared',
-        level: latest.cloudflareStealthActive ? 'INFO' : 'WARN',
-        message: latest.cloudflareStealthActive
-          ? 'Registered QUIC tunnel connection to Cloudflare Anycast edge (VPS public IP 100% cloaked)'
-          : 'Cloudflare Tunnel currently standby — enable in Cloudflare Shield tab to cloak Ubuntu VPS IP',
       },
       ...switches.map((sw) => ({
         id: `log-${sw.id}`,

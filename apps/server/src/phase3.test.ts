@@ -79,6 +79,30 @@ describe('Phase 3 — TASK-3.1: Wise-Switching Multi-Strategy Engine', () => {
     expect(waterfallDecision.targetAccount?.id).toBe('acc-2');
     expect(waterfallDecision.reason).toBe('threshold_reached');
 
+    // Capacity-only mode does not rotate early at the historical 94% soft threshold.
+    const capacityNotYetExhausted = evaluatePoolSwitchDecision({
+      accounts: [
+        baseAccount('capacity-active', 0, 49.5, 20, 'active'),
+        baseAccount('capacity-standby', 1, 49.0, 25, 'ready'),
+      ],
+      activeAccountId: 'capacity-active',
+      policy: WiseSwitchPolicySchema.parse({ strategy: 'capacity_only' }),
+      nowMs,
+    });
+    expect(capacityNotYetExhausted.shouldSwitch).toBe(false);
+
+    const capacityExhausted = evaluatePoolSwitchDecision({
+      accounts: [
+        baseAccount('capacity-active', 0, 50.0, 20, 'active'),
+        baseAccount('capacity-standby', 1, 49.0, 25, 'ready'),
+      ],
+      activeAccountId: 'capacity-active',
+      policy: WiseSwitchPolicySchema.parse({ strategy: 'capacity_only' }),
+      nowMs,
+    });
+    expect(capacityExhausted.shouldSwitch).toBe(true);
+    expect(capacityExhausted.reason).toBe('quota_exhausted');
+
     // 2. Earliest Monthly Reset -> picks acc-3 (resets in 2 days) over acc-1 (resets in 20 days)
     const earliestResetDecision = evaluatePoolSwitchDecision({
       accounts: [
@@ -131,9 +155,12 @@ describe('Phase 3 — TASK-3.1: Wise-Switching Multi-Strategy Engine', () => {
     expect(lastStanding.lastStandingOverride).toBe(true);
   });
 
-  it('switches active account in <500ms on 94% crossing, auto-heals expired resetAt, and processes bulk OTP queue', async () => {
+  it('switches active account in <500ms at the configured soft threshold, auto-heals expired resetAt, and processes bulk OTP queue', async () => {
     const dataDir = makeTempDir();
-    const { app, coreBridge, wiseSwitcher, bootInfo } = await createServer({ dataDir });
+    const { app, coreBridge, wiseSwitcher, settingsRepo, bootInfo } = await createServer({ dataDir });
+    settingsRepo.saveWiseSwitchPolicy(
+      WiseSwitchPolicySchema.parse({ strategy: 'waterfall', thresholdPercent: 95 }),
+    );
 
     const acc1 = coreBridge.seedSimulatedAccount({
       id: 'fx-primary',
@@ -296,7 +323,7 @@ describe('Phase 3 — TASK-3.2: Xray Outbound & Port-Fallback Compiler', () => {
 });
 
 describe('Phase 3 — TASK-3.3 & TASK-3.4: Universal Share Links, Subscriptions & Telemetry', () => {
-  it('generates standards-compliant VLESS+REALITY, VLESS+XHTTP+CF-Tunnel, VMess, Trojan, HY2, TUIC, WG & SS-2022 URIs', () => {
+  it('generates standards-compliant direct VLESS+REALITY, VLESS+XHTTP, VMess, Trojan, HY2, TUIC, WG & SS-2022 URIs', () => {
     const baseClient = {
       id: 'b831381d-6324-4d53-ad4f-8cda48b30811',
       inboundId: 1,
@@ -336,7 +363,7 @@ describe('Phase 3 — TASK-3.3 & TASK-3.4: Universal Share Links, Subscriptions 
     expect(realityLinks[0]?.uri).toContain('pbk=PUBKEY_XYZ');
     expect(realityLinks[0]?.uri).toContain('flow=xtls-rprx-vision');
 
-    // 2. VLESS + XHTTP over Cloudflare Tunnel (internal port 20881, security=none -> rewritten to TLS :443 + Clean CF IPs!)
+    // 2. VLESS + XHTTP connects directly to its configured VPS host and port.
     const vlessCfTunnel = V2RayInboundSchema.parse({
       id: 2,
       remark: 'CF-ZeroTrust',
@@ -347,23 +374,12 @@ describe('Phase 3 — TASK-3.3 & TASK-3.4: Universal Share Links, Subscriptions 
       transport: 'xhttp',
       security: 'none',
       path: '/xhttp-stealth',
-      cloudflareExposure: 'tunnel',
-      cloudflareHostname: 'edge.example.com',
     });
-    const cfLinks = generateClientShareLinks(vlessCfTunnel, baseClient, {
-      publicHost: '203.0.113.10',
-      cleanCloudflareIps: ['104.16.132.229'],
-    });
-    expect(cfLinks.length).toBe(2);
-    // Primary link NEVER leaks 203.0.113.10 or port 20881!
-    expect(cfLinks[0]?.uri).toContain('@edge.example.com:443?');
-    expect(cfLinks[0]?.uri).toContain('security=tls');
-    expect(cfLinks[0]?.uri).toContain('sni=edge.example.com');
-    expect(cfLinks[0]?.uri).not.toContain('203.0.113.10');
-    // Clean IP link connects to 104.16.132.229:443 while keeping SNI/Host = edge.example.com!
-    expect(cfLinks[1]?.uri).toContain('@104.16.132.229:443?');
-    expect(cfLinks[1]?.uri).toContain('sni=edge.example.com');
-    expect(cfLinks[1]?.uri).toContain('host=edge.example.com');
+    const directLinks = generateClientShareLinks(vlessCfTunnel, baseClient, { publicHost: '203.0.113.10' });
+    expect(directLinks).toHaveLength(1);
+    expect(directLinks[0]?.uri).toContain('@203.0.113.10:20881?');
+    expect(directLinks[0]?.uri).toContain('security=none');
+    expect(directLinks[0]?.uri).not.toContain('edge.example.com');
 
     // 3. VMess + WS, Trojan, Hysteria2, TUIC v5, AmneziaWG (.conf), Shadowsocks-2022
     const vmessUri = generateClientShareLinks(
@@ -442,8 +458,6 @@ describe('Phase 3 — TASK-3.3 & TASK-3.4: Universal Share Links, Subscriptions 
       transport: 'ws',
       security: 'none',
       path: '/vless',
-      cloudflareExposure: 'tunnel',
-      cloudflareHostname: 'vless.tunnel-domain.test',
       clients: [
         {
           id: '11111111-2222-3333-4444-555555555555',
@@ -466,7 +480,7 @@ describe('Phase 3 — TASK-3.3 & TASK-3.4: Universal Share Links, Subscriptions 
     expect(subB64.statusCode).toBe(200);
     expect(subB64.headers['subscription-userinfo']).toContain('upload=500000000; download=1500000000');
     const decodedLines = Buffer.from(subB64.body, 'base64').toString('utf8');
-    expect(decodedLines).toContain('vless://11111111-2222-3333-4444-555555555555@vless.tunnel-domain.test:443');
+    expect(decodedLines).toContain('vless://11111111-2222-3333-4444-555555555555@localhost:20530');
 
     // 2. ClashMeta YAML subscription response
     const subClash = await app.inject({
@@ -477,7 +491,7 @@ describe('Phase 3 — TASK-3.3 & TASK-3.4: Universal Share Links, Subscriptions 
     expect(subClash.statusCode).toBe(200);
     expect(subClash.headers['content-type']).toContain('text/yaml');
     expect(subClash.body).toContain('proxies:');
-    expect(subClash.body).toContain('vless.tunnel-domain.test');
+    expect(subClash.body).toContain('localhost');
 
     // 3. Telemetry sampling + rollups + <30ms history query
     await telemetry.sampleOnce();

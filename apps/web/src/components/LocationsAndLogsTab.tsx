@@ -156,7 +156,7 @@ export function LocationsAndLogsTab({
             </h3>
           </div>
           <div className="flex items-center gap-2 text-xs">
-            {['all', 'foxrouter-core', '3x-ui/xray', 'cloudflared', 'wise-switcher'].map((svc) => (
+            {['all', 'foxrouter-core', '3x-ui/xray', 'wise-switcher'].map((svc) => (
               <button
                 key={svc}
                 type="button"

@@ -320,14 +320,10 @@ describe('Phase 4 — TASK-4.1 & TASK-4.2: Zero-Reconfig 3x-ui SQLite (v2 & v3) 
     const preview = prevRes.json<{
       previewId: string;
       detectedSchemaVersion: string;
-      tunnelCompatibleCount: number;
-      directRequiredCount: number;
-      inbounds: Array<{ sourceId: number; tunnelCompatibility: string }>;
+      inbounds: Array<{ sourceId: number }>;
     }>();
 
     expect(preview.detectedSchemaVersion).toBe('v2');
-    expect(preview.tunnelCompatibleCount).toBe(1); // Inbound 2 (VLESS+WS)
-    expect(preview.directRequiredCount).toBe(1); // Inbound 1 (VLESS+REALITY)
 
     // 2. Execute Clean Mirror Migration with uploaded replacement TLS cert PEMs
     const execRes = await app.inject({
@@ -395,356 +391,44 @@ describe('Phase 4 — TASK-4.1 & TASK-4.2: Zero-Reconfig 3x-ui SQLite (v2 & v3) 
   });
 });
 
-describe('Phase 4 — TASK-4.3 & TASK-4.4: Cloudflare Tunnel (cloudflared) Cloaking, Clean IPs & Origin Firewall', () => {
-  it('provisions Cloudflare Tunnel + proxied CNAMEs, locks Xray inbound to 127.0.0.1, verifies stealth DNS, and rewrites links with Clean IPs', async () => {
+describe('Direct DNS-only Cloudflare configuration', () => {
+  it('syncs hostnames to DNS-only A records for the VPS public IPv4', async () => {
     const dataDir = makeTempDir();
-    const { app, cfApi, threeXUiBridge, bootInfo } = await createServer({ dataDir });
-
+    const { app, cfApi, bootInfo, threeXUiBridge } = await createServer({ dataDir });
     const loginRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
+      method: 'POST', url: '/api/auth/login',
       payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
     });
     const { token } = loginRes.json<{ token: string }>();
+    const headers = { authorization: `Bearer ${token}` };
 
-    // Create a VLESS + gRPC inbound exposed via Cloudflare Tunnel (initially passed 0.0.0.0:24001)
-    const createdInbRes = await app.inject({
-      method: 'POST',
-      url: '/api/inbounds',
-      headers: { authorization: `Bearer ${token}` },
+    const result = await app.inject({
+      method: 'PUT', url: '/api/cloudflare/config', headers,
       payload: {
-        remark: 'Stealth-gRPC',
-        listen: '0.0.0.0',
-        port: 24001,
-        protocol: 'vless',
-        transport: 'grpc',
-        security: 'none',
-        serviceName: 'foxgrpc',
-        cloudflareExposure: 'tunnel',
-        cloudflareHostname: 'grpc.stealth-domain.com',
-        clients: [
-          {
-            id: '77777777-aaaa-bbbb-cccc-111111111111',
-            email: 'stealth-user@example.com',
-            subId: 'stealthsub01',
-          },
-        ],
+        mode: 'direct_dns', rootDomain: 'example.com', apiToken: 'SIMULATED_VALID_TOKEN',
+        panelHostname: 'panel.example.com', subHostname: 'sub.example.com',
       },
     });
-    expect(createdInbRes.statusCode).toBe(200);
+    expect(result.statusCode).toBe(200);
+    const body = result.json<{ status: { dnsOnly: boolean; publicIp: string }; records: Array<{ name: string; type: string; content: string; proxied: boolean }> }>();
+    expect(body.status.dnsOnly).toBe(true);
+    expect(body.status.publicIp).toBe('198.51.100.42');
+    expect(body.records).toHaveLength(2);
+    expect(body.records.every((record) => record.type === 'A' && record.proxied === false && record.content === body.status.publicIp)).toBe(true);
+    expect(cfApi.getSimulatedDnsRecords()).toHaveLength(2);
 
-    // Configure Cloudflare Tunnel Mode with API Token + Clean Cloudflare Anycast IPs
-    const cfConfigRes = await app.inject({
-      method: 'PUT',
-      url: '/api/cloudflare/config',
-      headers: { authorization: `Bearer ${token}` },
-      payload: {
-        mode: 'tunnel',
-        rootDomain: 'stealth-domain.com',
-        tunnelName: 'foxrouter-prod-tunnel',
-        apiToken: 'cf_api_valid_token_1234567890',
-        accountId: 'cf-acc-001',
-        zoneId: 'cf-zone-001',
-        panelHostname: 'panel.stealth-domain.com',
-        subHostname: 'sub.stealth-domain.com',
-        cleanIps: ['104.16.132.229', '172.67.74.226'],
-      },
+    await threeXUiBridge.addInbound({
+      remark: 'Direct XHTTP', port: 24090, protocol: 'vless', transport: 'xhttp',
+      security: 'none', path: '/', clients: [{
+        id: '11111111-2222-3333-4444-555555555555', email: 'dns-test@example.com',
+        subId: 'dns-test-sub',
+      }],
     });
-    expect(cfConfigRes.statusCode).toBe(200);
-    const cfState = cfConfigRes.json<{
-      ok: boolean;
-      status: {
-        tunnelStatus: string;
-        connectedEdgePops: string[];
-        routes: Array<{ hostname: string; localTargetUrl: string; http2Origin: boolean }>;
-      };
-    }>().status;
-
-    expect(cfState.tunnelStatus).toBe('healthy');
-    expect(cfState.connectedEdgePops.length).toBeGreaterThan(0);
-    expect(cfState.routes.length).toBe(3); // panel + subscription + grpc inbound
-
-    // Verify gRPC inbound route automatically enabled http2Origin: true in Cloudflare Tunnel ingress!
-    const grpcRoute = cfState.routes.find((r) => r.hostname === 'grpc.stealth-domain.com');
-    expect(grpcRoute?.localTargetUrl).toBe('http://127.0.0.1:24001');
-    expect(grpcRoute?.http2Origin).toBe(true);
-
-    // Verify Xray inbound was automatically locked to 127.0.0.1 (zero public port exposure!)
-    const inboundsAfter = await threeXUiBridge.listInbounds();
-    expect(inboundsAfter[0]?.listen).toBe('127.0.0.1');
-
-    // Verify proxied CNAME records were created in Cloudflare DNS
-    const dnsRecords = cfApi.getSimulatedDnsRecords();
-    expect(dnsRecords.some((r) => r.name === 'panel.stealth-domain.com' && r.proxied)).toBe(true);
-    expect(dnsRecords.some((r) => r.name === 'grpc.stealth-domain.com' && r.proxied)).toBe(true);
-
-    // Run VPS IP Stealth Self-Test
-    const stealthCheckRes = await app.inject({
-      method: 'POST',
-      url: '/api/cloudflare/stealth-check',
-      headers: { authorization: `Bearer ${token}` },
-      payload: { vpsPublicIp: '198.51.100.42' },
-    });
-    expect(stealthCheckRes.statusCode).toBe(200);
-    const stealthBody = stealthCheckRes.json<{
-      verified: boolean;
-      cloudflareAnycastDetected: boolean;
-      vpsPublicIpExposed: boolean;
-    }>();
-    expect(stealthBody.verified).toBe(true);
-    expect(stealthBody.cloudflareAnycastDetected).toBe(true);
-    expect(stealthBody.vpsPublicIpExposed).toBe(false);
-
-    // Verify Subscription feed emits primary hostname + 2 Clean-IP TLS :443 endpoints (3 links total) and NEVER leaks 198.51.100.42 or 24001!
-    const subJsonRes = await app.inject({
-      method: 'GET',
-      url: '/sub/stealthsub01?format=json',
-    });
-    expect(subJsonRes.statusCode).toBe(200);
-    const subJson = subJsonRes.json<{ links: Array<{ uri: string }> }>();
-    expect(subJson.links.length).toBe(3);
-    expect(subJson.links[0]?.uri).toContain('@grpc.stealth-domain.com:443?');
-    expect(subJson.links[0]?.uri).toContain('security=tls');
-    expect(subJson.links[1]?.uri).toContain('@104.16.132.229:443?');
-    expect(subJson.links[1]?.uri).toContain('sni=grpc.stealth-domain.com');
-    expect(subJson.links[2]?.uri).toContain('@172.67.74.226:443?');
-    expect(JSON.stringify(subJson)).not.toContain('24001');
-
-    // Verify VLESS + XHTTP ALPN includes h3,h2,http/1.1 when wrapped in Cloudflare Tunnel
-    const xhttpLinks = generateClientShareLinks(
-      {
-        ...inboundsAfter[0]!,
-        transport: 'xhttp',
-        path: '/split',
-      },
-      inboundsAfter[0]!.clients[0]!,
-      { publicHost: '198.51.100.42', cleanCloudflareIps: ['104.16.132.229'] },
-    );
-    expect(xhttpLinks[0]?.uri).toContain('alpn=h3%2Ch2%2Chttp%2F1.1');
-
-    // Verify UFW Origin Firewall script generation
-    const fwRes = await app.inject({
-      method: 'GET',
-      url: '/api/cloudflare/firewall-script?sshPort=2222',
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(fwRes.statusCode).toBe(200);
-    expect(fwRes.body).toContain('ufw allow 2222/tcp');
-    expect(fwRes.body).toContain('ZERO open public proxy or panel ports');
-    // Tunnel mode must be non-destructive and must state that UFW cannot cause 1033/502
-    expect(fwRes.body).not.toContain('ufw --force reset');
-    expect(fwRes.body).toContain('EGRESS-ONLY');
-    expect(fwRes.body).toContain('1033');
-    // ...but an explicit reset=1 still yields the destructive variant
-    const resetFw = await app.inject({
-      method: 'GET',
-      url: '/api/cloudflare/firewall-script?sshPort=2222&reset=1',
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(resetFw.body).toContain('ufw --force reset');
+    const inboundResponse = await app.inject({ method: 'GET', url: '/api/inbounds', headers });
+    expect(inboundResponse.statusCode).toBe(200);
+    const inboundBody = inboundResponse.json<{ inbounds: Array<{ clients: Array<{ links: Array<{ uri: string }> }> }> }>();
+    expect(inboundBody.inbounds[0]?.clients[0]?.links[0]?.uri).toContain('@panel.example.com:24090?');
 
     await app.close();
   });
-
-  it('auto-discovers Cloudflare Zone ID & Account ID from domain alone and returns tunnelToken for CLI', async () => {
-    const dataDir = makeTempDir();
-    const { app, cfApi, bootInfo } = await createServer({ dataDir });
-
-    const loginRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
-      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
-    });
-    const { token } = loginRes.json<{ token: string }>();
-
-    // Omit accountId and zoneId — only pass apiToken + rootDomain + panelHostname
-    const cfAutoRes = await app.inject({
-      method: 'PUT',
-      url: '/api/cloudflare/config',
-      headers: { authorization: `Bearer ${token}` },
-      payload: {
-        mode: 'tunnel',
-        rootDomain: 'auto-domain.com',
-        panelHostname: 'panel.auto-domain.com',
-        subHostname: 'sub.auto-domain.com',
-        apiToken: 'cf_api_auto_token_1234567890',
-      },
-    });
-    expect(cfAutoRes.statusCode).toBe(200);
-    const body = cfAutoRes.json<{
-      ok: boolean;
-      tunnelToken: string | null;
-      status: { accountId: string; zoneId: string; panelHostname: string };
-    }>();
-
-    expect(body.ok).toBe(true);
-    expect(body.tunnelToken).toBeTruthy();
-    expect(body.status.accountId).toBe('sim-account-auto-001');
-    expect(body.status.zoneId).toBe('sim-zone-auto-001');
-    expect(body.status.panelHostname).toBe('panel.auto-domain.com');
-
-    const dnsRecords = cfApi.getSimulatedDnsRecords();
-    expect(dnsRecords.some((r) => r.name === 'panel.auto-domain.com' && r.proxied)).toBe(true);
-
-    await app.close();
-  });
-
-  it('creates proxied A records (orange cloud) for Orange-Cloud CDN mode so the domain never hits Error 1003', async () => {
-    const dataDir = makeTempDir();
-    const { app, cfApi, bootInfo } = await createServer({ dataDir });
-
-    const loginRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
-      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
-    });
-    const { token } = loginRes.json<{ token: string }>();
-
-    const panelOnly = await app.inject({
-      method: 'PUT',
-      url: '/api/cloudflare/config',
-      headers: { authorization: `Bearer ${token}` },
-      payload: {
-        mode: 'cdn_origin_lock',
-        rootDomain: 'cdn-domain.com',
-        apiToken: 'cf_api_valid_token_1234567890',
-        zoneId: 'cf-zone-001',
-        panelHostname: 'panel.cdn-domain.com',
-        subHostname: 'sub.cdn-domain.com',
-      },
-    });
-    expect(panelOnly.statusCode).toBe(200);
-
-    // configureAndSync must have already created orange-cloud A records for BOTH hostnames
-    // (public IP detection falls back gracefully when the sandbox has no internet egress).
-    const autoRecords = cfApi.getSimulatedDnsRecords().filter((r) => r.proxied);
-    for (const host of ['panel.cdn-domain.com', 'sub.cdn-domain.com']) {
-      expect(autoRecords.some((r) => r.name === host)).toBe(true);
-    }
-    expect(autoRecords.find((r) => r.name === 'panel.cdn-domain.com')?.content).toMatch(
-      /^[0-9a-fA-F:.]+$/,
-    );
-
-    // Direct API contract: proxied A record replaces any stale CNAME on the same hostname.
-    const created = await cfApi.ensureProxiedARecord({
-      apiToken: 'cf_api_valid_token_1234567890',
-      zoneId: 'cf-zone-001',
-      hostname: 'panel.cdn-domain.com',
-      publicIp: '198.51.100.42',
-    });
-    expect(created).toEqual({
-      hostname: 'panel.cdn-domain.com',
-      target: '198.51.100.42',
-      proxied: true,
-    });
-
-    const records = cfApi.getSimulatedDnsRecords();
-    expect(
-      records.some(
-        (r) => r.name === 'panel.cdn-domain.com' && r.content === '198.51.100.42' && r.proxied,
-      ),
-    ).toBe(true);
-
-    // A non-IP "public host" (e.g. an unresolved domain) must never create a bogus A record.
-    const skipped = await cfApi.ensureProxiedARecord({
-      apiToken: 'cf_api_valid_token_1234567890',
-      zoneId: 'cf-zone-001',
-      hostname: 'bad.cdn-domain.com',
-      publicIp: 'panel.cdn-domain.com',
-    });
-    expect(skipped).toBeNull();
-
-    // CDN mode exposes routes but never spins a cloudflared tunnel CNAME.
-    const statusRes = await app.inject({
-      method: 'GET',
-      url: '/api/cloudflare/status',
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(statusRes.statusCode).toBe(200);
-    const status = statusRes.json<{ mode: string; routes: Array<{ hostname: string }> }>();
-    expect(status.mode).toBe('cdn_origin_lock');
-    expect(status.routes.some((r) => r.hostname === 'panel.cdn-domain.com')).toBe(true);
-
-    // Domain diagnostics must warn about the non-proxied :3000 origin port (Error 1003 cause)
-    const diagRes = await app.inject({
-      method: 'GET',
-      url: '/api/cloudflare/domain-diagnostics',
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(diagRes.statusCode).toBe(200);
-    const diag = diagRes.json<{
-      mode: string;
-      cloudflareProxyPorts: number[];
-      findings: Array<{ code: string; severity: string }>;
-    }>();
-    expect(diag.mode).toBe('cdn_origin_lock');
-    expect(diag.cloudflareProxyPorts).toContain(8080);
-    expect(diag.cloudflareProxyPorts).not.toContain(3000);
-    expect(diag.findings.some((f) => f.code === '1003')).toBe(true);
-
-    await app.close();
-  });
-
-
-  it('restarts the tunnel connector and reports /ready readiness (Error 1033 recovery)', async () => {
-    const dataDir = makeTempDir();
-    const { app, bootInfo } = await createServer({ dataDir });
-
-    const loginRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
-      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
-    });
-    const { token } = loginRes.json<{ token: string }>();
-
-    // Configure Tunnel mode (simulation => connector reports healthy with edge PoPs)
-    const cfg = await app.inject({
-      method: 'PUT',
-      url: '/api/cloudflare/config',
-      headers: { authorization: `Bearer ${token}` },
-      payload: {
-        mode: 'tunnel',
-        rootDomain: 'tunnel-domain.com',
-        apiToken: 'cf_api_valid_token_1234567890',
-        accountId: 'cf-acc-001',
-        zoneId: 'cf-zone-001',
-        panelHostname: 'panel.tunnel-domain.com',
-        subHostname: 'sub.tunnel-domain.com',
-      },
-    });
-    expect(cfg.statusCode).toBe(200);
-
-    const restart = await app.inject({
-      method: 'POST',
-      url: '/api/cloudflare/tunnel/restart',
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(restart.statusCode).toBe(200);
-    const body = restart.json<{
-      ok: boolean;
-      status: { tunnelStatus: string; routes: Array<{ hostname: string; localTargetUrl: string }> };
-      readiness: { readyConnections: number; originPort: number };
-    }>();
-    expect(body.ok).toBe(true);
-    expect(body.status.tunnelStatus).toBe('healthy');
-    // Ingress must point at the in-container origin port (3000), never the published host port.
-    expect(body.status.routes.find((r) => r.hostname === 'panel.tunnel-domain.com')?.localTargetUrl).toBe(
-      'http://127.0.0.1:3000',
-    );
-    expect(body.readiness.originPort).toBe(3000);
-
-    // Diagnostics expose readiness so the UI can show "Tunnel ready · N conns"
-    const diag = await app.inject({
-      method: 'GET',
-      url: '/api/cloudflare/domain-diagnostics',
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(diag.statusCode).toBe(200);
-    const diagBody = diag.json<{ readiness: { readyConnections: number; originPort: number }; findings: Array<{ code: string }> }>();
-    expect(diagBody.readiness.originPort).toBe(3000);
-    expect(diagBody.findings.some((f) => f.code === '502-origin')).toBe(true);
-
-    await app.close();
-  });
-
 });

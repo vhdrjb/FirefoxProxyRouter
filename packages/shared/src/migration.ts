@@ -8,12 +8,6 @@ import {
 export const XuiSchemaVersionSchema = z.enum(['v2', 'v3']);
 export type XuiSchemaVersion = z.infer<typeof XuiSchemaVersionSchema>;
 
-export const TunnelCompatibilityBadgeSchema = z.enum([
-  'tunnel_compatible',
-  'direct_or_dns_only',
-]);
-export type TunnelCompatibilityBadge = z.infer<typeof TunnelCompatibilityBadgeSchema>;
-
 export const MigrationModeSchema = z.enum(['mirror', 'merge']);
 export type MigrationMode = z.infer<typeof MigrationModeSchema>;
 
@@ -40,8 +34,6 @@ export const MigratedInboundPreviewSchema = z.object({
   clientCount: z.number().int().nonnegative(),
   upBytes: z.number().int().nonnegative(),
   downBytes: z.number().int().nonnegative(),
-  tunnelCompatibility: TunnelCompatibilityBadgeSchema,
-  tunnelCompatibilityReason: z.string(),
   hasPortConflict: z.boolean(),
   preserveKeysSummary: z.string(),
 });
@@ -65,8 +57,6 @@ export const XuiMigrationPreviewSchema = z.object({
   totalInbounds: z.number().int().nonnegative(),
   totalClients: z.number().int().nonnegative(),
   totalPreservedTrafficBytes: z.number().int().nonnegative(),
-  tunnelCompatibleCount: z.number().int().nonnegative(),
-  directRequiredCount: z.number().int().nonnegative(),
   inbounds: z.array(MigratedInboundPreviewSchema),
   tlsCertRequirements: z.array(MissingTlsCertItemSchema),
   subscriptionConfig: LegacySubscriptionConfigSchema,
@@ -81,7 +71,6 @@ export const ExecuteMigrationInputSchema = z.object({
   selectedInboundSourceIds: z.array(z.number().int()).min(1),
   targetPoolId: z.string().default('pool-default'),
   preserveSubscriptionPath: z.boolean().default(true),
-  autoWrapCompatibleInCloudflareTunnel: z.boolean().default(false),
   portOverrides: z.record(z.string(), z.number().int().min(1).max(65535)).default({}),
 });
 export type ExecuteMigrationInput = z.infer<typeof ExecuteMigrationInputSchema>;

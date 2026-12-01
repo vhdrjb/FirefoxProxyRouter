@@ -28,9 +28,10 @@ export interface SwitchDecision {
  * Evaluates a pool's accounts under the configured strategy:
  * - `waterfall`: strict user priority order (#0 -> #1 -> #2)
  * - `earliest_reset`: consumes healthy accounts whose monthly Mozilla reset date arrives soonest
+ * - `capacity_only`: uses an account until its quota is exhausted, then selects the next healthy account
  * - `balanced`: rotates healthy accounts every `balancedRotationGb` slice
  *
- * Enforces Soft Quota Threshold (default 94%) and Last-Standing Account Override (up to 100%).
+ * Enforces the configured Soft Quota Threshold for the proactive strategies and Last-Standing Account Override (up to 100%).
  */
 export function evaluatePoolSwitchDecision(params: {
   accounts: FirefoxAccount[];
@@ -56,8 +57,9 @@ export function evaluatePoolSwitchDecision(params: {
     }
     if (acc.unlimited) return true;
     const ratio = acc.limitBytes > 0 ? acc.usedBytes / acc.limitBytes : 1;
-    // A standby candidate must be strictly below the soft threshold
-    return ratio < thresholdRatio && acc.usedBytes < acc.limitBytes;
+    // Capacity-only mode can use standby accounts right up to (but not including) exhaustion.
+    const candidateThreshold = policy.strategy === 'capacity_only' ? 1 : thresholdRatio;
+    return ratio < candidateThreshold && acc.usedBytes < acc.limitBytes;
   };
 
   const sortStandbyCandidates = (candidates: FirefoxAccount[]): FirefoxAccount[] => {
@@ -111,7 +113,7 @@ export function evaluatePoolSwitchDecision(params: {
         reason:
           policy.strategy === 'earliest_reset'
             ? 'earliest_reset_optimization'
-            : 'manual_override',
+            : 'initial_assignment',
         lastStandingOverride: false,
         activeQuotaPercent: 0,
       };
@@ -155,7 +157,10 @@ export function evaluatePoolSwitchDecision(params: {
   }
 
   // Case 3: Hard 100% quota exhaustion
-  if (!active.unlimited && active.usedBytes >= active.limitBytes) {
+  if (
+    !active.unlimited &&
+    (active.status === 'quota_exhausted' || active.usedBytes >= active.limitBytes)
+  ) {
     return {
       shouldSwitch: topCandidate !== null,
       targetAccount: topCandidate,
@@ -165,8 +170,12 @@ export function evaluatePoolSwitchDecision(params: {
     };
   }
 
-  // Case 4: Soft Quota Threshold crossed (e.g. >= 94% = 47.0 GiB)
-  if (!active.unlimited && activeQuotaPercent >= policy.thresholdPercent) {
+  // Case 4: Optional proactive Soft Quota Threshold crossed (e.g. >= 94% = 47.0 GiB)
+  if (
+    policy.strategy !== 'capacity_only' &&
+    !active.unlimited &&
+    activeQuotaPercent >= policy.thresholdPercent
+  ) {
     if (topCandidate) {
       return {
         shouldSwitch: true,

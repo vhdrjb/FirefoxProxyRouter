@@ -1,14 +1,14 @@
 import { FIREFOX_DEFAULT_QUOTA_BYTES } from '@foxrouter/shared';
 import type { FirefoxCoreBridge } from '../bridges/firefox-core.bridge.js';
 import type { ThreeXUiBridge } from '../bridges/threexui.bridge.js';
-import type { CloudflareTunnelSupervisor } from '../cloudflare/tunnel-supervisor.js';
+import type { CloudflareDnsService } from '../cloudflare/cloudflare-dns.service.js';
 import type { TelemetryCollector } from './telemetry.js';
 import type { WiseSwitcherSupervisor } from './wise-switcher.js';
 
 const GIB = 1024 * 1024 * 1024;
 
 /**
- * Populates realistic multi-account Firefox VPN pools, V2Ray inbounds, Cloudflare Tunnel stealth,
+ * Populates realistic multi-account Firefox VPN pools, direct DNS settings,
  * and 24h historical rollups when `FOXROUTER_DEMO_SEED=1` is enabled in dev/preview mode.
  */
 export async function seedInteractiveDemoEnvironment(deps: {
@@ -16,9 +16,9 @@ export async function seedInteractiveDemoEnvironment(deps: {
   threeXUiBridge: ThreeXUiBridge;
   wiseSwitcher: WiseSwitcherSupervisor;
   telemetry: TelemetryCollector;
-  cfTunnelSupervisor: CloudflareTunnelSupervisor;
+  cloudflareDnsService: CloudflareDnsService;
 }): Promise<() => void> {
-  const { coreBridge, threeXUiBridge, wiseSwitcher, telemetry, cfTunnelSupervisor } = deps;
+  const { coreBridge, threeXUiBridge, wiseSwitcher, telemetry, cloudflareDnsService } = deps;
 
   const existingAccounts = await coreBridge.listAccounts();
   if (existingAccounts.length === 0 && coreBridge.simulationMode) {
@@ -86,15 +86,12 @@ export async function seedInteractiveDemoEnvironment(deps: {
   const existingInbounds = await threeXUiBridge.listInbounds();
   if (existingInbounds.length === 0 && threeXUiBridge.simulationMode) {
     await threeXUiBridge.addInbound({
-      remark: 'CF-Tunnel · VLESS + XHTTP',
-      listen: '127.0.0.1',
+      remark: 'VLESS · XHTTP',
       port: 24080,
       protocol: 'vless',
       transport: 'xhttp',
       security: 'none',
       path: '/xhttp-aurora',
-      cloudflareExposure: 'tunnel',
-      cloudflareHostname: 'edge.foxrouter-stealth.net',
       clients: [
         {
           id: 'a94d1e82-53b0-4f91-9e12-77c0ffee9001',
@@ -143,15 +140,12 @@ export async function seedInteractiveDemoEnvironment(deps: {
     });
 
     await threeXUiBridge.addInbound({
-      remark: 'CF-Tunnel · Trojan + gRPC',
-      listen: '127.0.0.1',
+      remark: 'Trojan · gRPC',
       port: 24081,
       protocol: 'trojan',
       transport: 'grpc',
       security: 'none',
       serviceName: 'trojan-grpc-stream',
-      cloudflareExposure: 'tunnel',
-      cloudflareHostname: 'grpc.foxrouter-stealth.net',
       clients: [
         {
           id: 'trojan-secret-pass-2026',
@@ -166,18 +160,13 @@ export async function seedInteractiveDemoEnvironment(deps: {
       ],
     });
 
-    await cfTunnelSupervisor.configureAndSync({
-      mode: 'tunnel',
-      rootDomain: 'foxrouter-stealth.net',
-      tunnelName: 'ubuntu-vps-zero-port-tunnel',
+    await cloudflareDnsService.configureAndSync({
+      mode: 'direct_dns',
+      rootDomain: 'foxrouter.example.com',
       apiToken: 'cf_demo_token_active_1234567890',
-      accountId: 'cf-acc-demo-88',
-      zoneId: 'cf-zone-demo-99',
-      panelHostname: 'panel.foxrouter-stealth.net',
-      subHostname: 'sub.foxrouter-stealth.net',
-      cleanIps: ['104.16.132.229', '172.67.74.226'],
+      panelHostname: 'panel.foxrouter.example.com',
+      subHostname: 'sub.foxrouter.example.com',
     });
-    await cfTunnelSupervisor.verifyVpsIpStealth('198.51.100.77');
 
     // Backfill 24 hours of realistic 5m/1h traffic rollup curves + a switch event
     const nowMs = Date.now();

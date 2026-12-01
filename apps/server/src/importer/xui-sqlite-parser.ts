@@ -454,8 +454,6 @@ export function parseXuiSqliteBuffer(
           realityShortId,
           realityDest,
           targetPoolId: 'pool-default',
-          cloudflareExposure: 'off',
-          cloudflareHostname: '',
           upBytes: Number(row.up ?? 0),
           downBytes: Number(row.down ?? 0),
           totalBytes: Number(row.total ?? 0),

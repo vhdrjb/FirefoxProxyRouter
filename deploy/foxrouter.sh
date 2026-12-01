@@ -20,16 +20,13 @@ Usage:
   sudo foxrouter [command] [options]
 
 Commands:
-  status           Show Docker service health, loopback ports & public/tunnel URLs
-  credentials      Display panel public/local URLs & admin credentials from .env
-  cloudflare-auto  Auto-create Cloudflare Tunnel + subdomain DNS CNAME & connect panel
-  expose-public    Bind panel to 0.0.0.0 & open port on UFW for direct Public IP / Domain access
-  expose-local     Lock panel back to 127.0.0.1 & close public panel port on UFW
+  status           Show Docker service health and panel reachability
+  credentials      Display panel URL & admin credentials from .env
+  cloudflare-dns   Create DNS-only A records pointing hostnames to the VPS public IPv4
+  expose-public    Bind the panel to 0.0.0.0 and allow its port through UFW
   reset-password   Generate and apply a new random admin password
-  tunnel-setup     Configure standalone Cloudflare Tunnel token (eyJh...) & start cloudflared
-  tunnel-start     (Re)start the cloudflared connector & wait for edge readiness (fixes 1033)
-  firewall-mode    Switch UFW firewall mode (tunnel | cdn_origin_lock | standard)
-  logs [service]   Tail live container logs (foxrouter-panel | firefox-core | xui-engine | cloudflared)
+  firewall-mode    Apply the direct VPS firewall profile (SSH preserved)
+  logs [service]   Tail live container logs
   restart          Restart all FoxRouter containers cleanly
   update           Pull latest git commits and rebuild containers with zero data loss
   backup           Create timestamped .tar.gz snapshot of SQLite DB, certs & Firefox tokens
@@ -91,7 +88,7 @@ normalize_fqdn() {
 
 cmd_status() {
   echo "=== FoxRouter Stack Status ==="
-  compose_cmd --profile tunnel ps
+  compose_cmd ps
   echo ""
   if command -v curl >/dev/null 2>&1 && [[ -f "$ENV_FILE" ]]; then
     # shellcheck disable=SC1090
@@ -108,13 +105,13 @@ cmd_credentials() {
   fi
   # shellcheck disable=SC1090
   source "$ENV_FILE"
-  local bind_host="${FOXROUTER_BIND_HOST:-127.0.0.1}"
+  local bind_host="${FOXROUTER_BIND_HOST:-0.0.0.0}"
   local panel_port="${FOXROUTER_PANEL_PORT:-3000}"
   local pub_host="${FOXROUTER_PUBLIC_HOST:-}"
 
   echo "Local Panel URL  : http://${bind_host}:${panel_port}"
   if [[ -n "${FOXROUTER_CF_PANEL_HOSTNAME:-}" ]]; then
-    echo "Cloudflare URL   : https://${FOXROUTER_CF_PANEL_HOSTNAME}"
+    echo "Domain Panel URL : http://${FOXROUTER_CF_PANEL_HOSTNAME}:${panel_port}"
   fi
   if [[ "$bind_host" == "0.0.0.0" ]]; then
     local shown_ip="${pub_host:-$(detect_public_ip)}"
@@ -127,13 +124,8 @@ cmd_credentials() {
 }
 
 compose_up_recreate() {
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  if [[ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]]; then
-    compose_cmd --profile tunnel up -d --force-recreate "$@"
-  else
-    compose_cmd up -d --force-recreate "$@"
-  fi
+  docker rm -f foxrouter-cloudflared >/dev/null 2>&1 || true
+  compose_cmd up -d --force-recreate "$@"
 }
 
 cmd_reset_password() {
@@ -144,183 +136,69 @@ cmd_reset_password() {
   echo "Updated FOXROUTER_ADMIN_PASSWORD in ${ENV_FILE} -> ${new_pass}"
 }
 
-cmd_tunnel_setup() {
-  local token="${1:-}"
-  if [[ -z "$token" ]]; then
-    read -r -p "Paste Cloudflare Tunnel token (eyJh...): " token
-  fi
-  if [[ -z "$token" ]]; then
-    echo "Aborted: empty token." >&2
-    exit 1
-  fi
-  update_env_var "CLOUDFLARE_TUNNEL_TOKEN" "$token"
-  compose_cmd --profile tunnel up -d --force-recreate cloudflared
-  echo "Cloudflare Tunnel container started in outbound HTTP/2 TLS mode (0 open public ports required)."
-}
-
-# Starts (or restarts) the dedicated cloudflared connector and waits for edge readiness.
-# `readyConnections > 0` is what clears Cloudflare Error 1033 for tunnel hostnames.
-cmd_tunnel_start() {
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  if [[ ! "${CLOUDFLARE_TUNNEL_TOKEN:-}" =~ ^.+$ ]]; then
-    echo "No CLOUDFLARE_TUNNEL_TOKEN in ${ENV_FILE}." >&2
-    echo "Run 'sudo foxrouter cloudflare-auto' (API token) or 'sudo foxrouter tunnel-setup' first." >&2
-    exit 1
-  fi
-
-  compose_cmd --profile tunnel up -d --force-recreate cloudflared
-
-  local ready=""
-  for _ in $(seq 1 20); do
-    ready="$(curl -fsS http://127.0.0.1:20241/ready 2>/dev/null || true)"
-    if [[ -n "$ready" && "$ready" != *'"readyConnections":0'* ]]; then
-      echo "Connector ready: ${ready}"
-      return 0
-    fi
-    sleep 3
-  done
-
-  echo "Connector did not report readiness after ~60s (Cloudflare Error 1033 persists)." >&2
-  echo "Recent cloudflared logs:" >&2
-  compose_cmd --profile tunnel logs --tail=40 cloudflared >&2 || true
-  return 1
-}
-
-cmd_cloudflare_auto() {
+cmd_cloudflare_dns() {
   local api_token=""
   local domain=""
-  local panel_sub="panel"
-  local sub_sub="sub"
   local panel_hostname=""
   local sub_hostname=""
-  local tunnel_name="foxrouter-$(hostname -s 2>/dev/null || echo vps)"
-  local account_id=""
   local zone_id=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --api-token) api_token="$2"; shift 2 ;;
       --domain) domain="$2"; shift 2 ;;
-      --panel-subdomain) panel_sub="$2"; shift 2 ;;
-      --sub-subdomain) sub_sub="$2"; shift 2 ;;
       --panel-hostname) panel_hostname="$2"; shift 2 ;;
       --sub-hostname) sub_hostname="$2"; shift 2 ;;
-      --tunnel-name) tunnel_name="$2"; shift 2 ;;
-      --account-id) account_id="$2"; shift 2 ;;
       --zone-id) zone_id="$2"; shift 2 ;;
-      *) echo "Unknown option for cloudflare-auto: $1" >&2; exit 2 ;;
+      *) echo "Unknown option for cloudflare-dns: $1" >&2; exit 2 ;;
     esac
   done
 
-  if [[ -z "$api_token" ]]; then
-    echo "=== Automatic Cloudflare Subdomain & Tunnel Provisioning ==="
-    echo "Create an API Token at https://dash.cloudflare.com/profile/api-tokens -> 'Start from scratch':"
-    echo "  Policy 1 (Account - All accounts) : Cloudflare Tunnel -> Edit"
-    echo "  Policy 2 (Zone    - All zones)    : Zone -> Read, DNS -> Edit"
-    echo ""
-    read -r -p "Cloudflare API Token: " api_token
-  fi
-  if [[ -z "$domain" ]]; then
-    read -r -p "Your Cloudflare Root Domain (e.g. example.com): " domain
-  fi
+  if [[ -z "$api_token" ]]; then read -r -s -p "Cloudflare API Token (Zone:Read + DNS:Edit): " api_token; echo; fi
+  if [[ -z "$domain" ]]; then read -r -p "Cloudflare root domain: " domain; fi
   if [[ -z "$panel_hostname" ]]; then
-    if [[ -t 0 && -z "${FOXROUTER_NONINTERACTIVE:-}" ]]; then
-      read -r -p "Panel Subdomain prefix or FQDN [default: ${panel_sub}]: " in_psub
-      panel_sub="${in_psub:-$panel_sub}"
-    fi
-    panel_hostname="$(normalize_fqdn "$panel_sub" "$domain")"
+    read -r -p "Panel hostname [fx.${domain}]: " panel_hostname
+    panel_hostname="${panel_hostname:-fx.${domain}}"
   fi
   if [[ -z "$sub_hostname" ]]; then
-    if [[ -t 0 && -z "${FOXROUTER_NONINTERACTIVE:-}" ]]; then
-      read -r -p "Subscription Subdomain prefix or FQDN [default: ${sub_sub}]: " in_ssub
-      sub_sub="${in_ssub:-$sub_sub}"
-    fi
-    sub_hostname="$(normalize_fqdn "$sub_sub" "$domain")"
+    read -r -p "Optional subscription hostname (Enter to skip): " sub_hostname
   fi
-
-  if [[ -z "$api_token" || -z "$domain" ]]; then
-    echo "Error: Both Cloudflare API Token and Root Domain are required." >&2
+  if [[ -z "$api_token" || -z "$domain" || -z "$panel_hostname" ]]; then
+    echo "Cloudflare API token, root domain, and panel hostname are required." >&2
     exit 1
   fi
 
-  # shellcheck disable=SC1090
   source "$ENV_FILE"
   local panel_port="${FOXROUTER_PANEL_PORT:-3000}"
-  local admin_user="${FOXROUTER_ADMIN_USER:-admin}"
-  local admin_pass="${FOXROUTER_ADMIN_PASSWORD:-}"
-
-  echo "-> Authenticating with local FoxRouter API (127.0.0.1:${panel_port})..."
-  local cf_token_out
-  cf_token_out="$(
-    FOX_PORT="$panel_port" \
-    FOX_USER="$admin_user" \
-    FOX_PASS="$admin_pass" \
-    CF_TOK="$api_token" \
-    CF_DOM="$domain" \
-    CF_PANEL="$panel_hostname" \
-    CF_SUB="$sub_hostname" \
-    CF_TNAME="$tunnel_name" \
-    CF_ACC="$account_id" \
-    CF_ZONE="$zone_id" \
-    python3 - <<'PY'
+  FOX_PORT="$panel_port" FOX_USER="${FOXROUTER_ADMIN_USER:-admin}" \
+  FOX_PASS="${FOXROUTER_ADMIN_PASSWORD:-}" CF_TOK="$api_token" CF_DOM="$domain" \
+  CF_PANEL="$panel_hostname" CF_SUB="$sub_hostname" CF_ZONE="$zone_id" python3 - <<'PYCODE'
 import json, os, sys, urllib.request, urllib.error
-
 base = f"http://127.0.0.1:{os.environ['FOX_PORT']}"
-
 def req(path, method="GET", body=None, token=None):
     headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    r = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+    if token: headers["Authorization"] = f"Bearer {token}"
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(r, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="replace")
-        sys.stderr.write(f"API error ({e.code}) on {path}: {err_body}\n")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        sys.stderr.write(f"API error ({error.code}): {error.read().decode(errors='replace')}\n")
         sys.exit(1)
-
-login = req("/api/auth/login", "POST", {
-    "username": os.environ["FOX_USER"],
-    "password": os.environ["FOX_PASS"],
-})
-bearer = login["token"]
-
+login = req('/api/auth/login', 'POST', {'username': os.environ['FOX_USER'], 'password': os.environ['FOX_PASS']})
 payload = {
-    "mode": "tunnel",
-    "rootDomain": os.environ["CF_DOM"],
-    "tunnelName": os.environ["CF_TNAME"],
-    "apiToken": os.environ["CF_TOK"],
-    "panelHostname": os.environ["CF_PANEL"],
-    "subHostname": os.environ["CF_SUB"],
+    'mode': 'direct_dns', 'rootDomain': os.environ['CF_DOM'],
+    'panelHostname': os.environ['CF_PANEL'], 'subHostname': os.environ.get('CF_SUB', ''),
+    'apiToken': os.environ['CF_TOK'],
 }
-if os.environ.get("CF_ACC"):
-    payload["accountId"] = os.environ["CF_ACC"]
-if os.environ.get("CF_ZONE"):
-    payload["zoneId"] = os.environ["CF_ZONE"]
-
-res = req("/api/cloudflare/config", "PUT", payload, token=bearer)
-print(res.get("tunnelToken") or "")
-PY
-  )"
-
-  update_env_var "FOXROUTER_CF_PANEL_HOSTNAME" "$panel_hostname"
-  update_env_var "FOXROUTER_PUBLIC_HOST" "$panel_hostname"
-
-  if [[ -n "$cf_token_out" ]]; then
-    update_env_var "CLOUDFLARE_TUNNEL_TOKEN" "$cf_token_out"
-    echo "-> Starting dedicated 'cloudflared' HTTP/2 TLS edge container..."
-    compose_cmd --profile tunnel up -d --force-recreate cloudflared
-  fi
-
-  echo ""
-  echo "======================================================================"
-  echo "  Cloudflare Subdomain & Tunnel Connected Successfully!"
-  echo "  Panel URL        : https://${panel_hostname}"
-  echo "  Subscription URL : https://${sub_hostname}/sub/<subId>"
-  echo "======================================================================"
+if os.environ.get('CF_ZONE'): payload['zoneId'] = os.environ['CF_ZONE']
+result = req('/api/cloudflare/config', 'PUT', payload, login['token'])
+for record in result.get('records', []):
+    print(f"DNS-only A {record['name']} -> {record['content']} (Cloudflare proxy OFF)")
+if not result.get('records'):
+    print('No records synced. Check the token, zone ID, and detected VPS public IPv4.')
+PYCODE
 }
 
 cmd_expose_public() {
@@ -359,24 +237,25 @@ cmd_expose_public() {
   echo "======================================================================"
 }
 
-cmd_expose_local() {
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  update_env_var "FOXROUTER_BIND_HOST" "127.0.0.1"
-  cmd_firewall_mode "tunnel"
-  compose_up_recreate
-  echo "Panel locked back to 127.0.0.1:${FOXROUTER_PANEL_PORT:-3000} (zero public panel ports)."
-}
-
 cmd_firewall_mode() {
-  local mode="${1:-tunnel}"
+  local mode="${1:-standard}"
+  if [[ "$mode" != "standard" ]]; then
+    echo "Only the direct VPS firewall profile is supported." >&2
+    exit 2
+  fi
   # shellcheck disable=SC1090
   source "$ENV_FILE"
   local port="${FOXROUTER_PANEL_PORT:-3000}"
-  bash "${INSTALL_DIR}/deploy/install.sh" --firewall-profile "$mode" --panel-port "$port" --dry-run --output-dir /tmp/foxrouter-fw
+  local ssh_port="${FOXROUTER_SSH_PORT:-22}"
+  bash "${INSTALL_DIR}/deploy/install.sh" --firewall-profile standard --panel-port "$port" --ssh-port "$ssh_port" --dry-run --output-dir /tmp/foxrouter-fw
   bash /tmp/foxrouter-fw/ufw-apply.sh
   rm -rf /tmp/foxrouter-fw
-  echo "Applied UFW firewall profile: ${mode}"
+  echo "Applied direct VPS firewall profile; SSH port ${SSH_PORT:-22} is preserved."
+}
+
+cmd_restart() {
+  docker rm -f foxrouter-cloudflared >/dev/null 2>&1 || true
+  compose_cmd restart
 }
 
 cmd_backup() {
@@ -408,7 +287,13 @@ cmd_delete() {
     exit 1
   fi
 
-  exec bash "$delete_script" --install-dir "$INSTALL_DIR" "$@"
+  local ssh_port="${FOXROUTER_SSH_PORT:-22}"
+  if [[ -f "$ENV_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$ENV_FILE"
+    ssh_port="${FOXROUTER_SSH_PORT:-$ssh_port}"
+  fi
+  exec bash "$delete_script" --install-dir "$INSTALL_DIR" --ssh-port "$ssh_port" "$@"
 }
 
 interactive_menu() {
@@ -417,50 +302,38 @@ interactive_menu() {
   echo "=========================================================="
   echo "  1) Stack Status & Health"
   echo "  2) Show Panel URL & Credentials"
-  echo "  3) Auto-Create Cloudflare Subdomain & Connect Tunnel"
-  echo "  4) Expose Panel on Public IP / Custom Domain (0.0.0.0)"
-  echo "  5) Lock Panel to Localhost Only (127.0.0.1 Stealth)"
-  echo "  6) Paste Standalone Cloudflare Tunnel Token (eyJh...)"
-  echo "  7) Switch UFW Firewall Stealth Profile"
-  echo "  8) View Live Container Logs"
-  echo "  9) Restart Stack"
-  echo " 10) Backup All Databases & Firefox Accounts"
-  echo " 11) Update FoxRouter"
-  echo " 12) Start / Restart Cloudflare Tunnel Connector (fixes Error 1033)"
-  echo " 13) Completely Delete / Uninstall FoxRouter (containers, volumes, data)"
+  echo "  3) Sync DNS-only A records to the VPS public IPv4"
+  echo "  4) Expose Panel on Public IP / Domain"
+  echo "  5) Apply Direct VPS Firewall (SSH preserved)"
+  echo "  6) View Live Container Logs"
+  echo "  7) Restart Stack"
+  echo "  8) Backup All Databases & Firefox Accounts"
+  echo "  9) Update FoxRouter"
+  echo " 10) Completely Delete / Uninstall FoxRouter"
   echo "  0) Exit"
   echo "=========================================================="
-  read -r -p "Select an option [0-13]: " opt
+  read -r -p "Select an option [0-10]: " opt
   case "$opt" in
     1) cmd_status ;;
     2) cmd_credentials ;;
-    3) cmd_cloudflare_auto ;;
+    3) cmd_cloudflare_dns ;;
     4) cmd_expose_public ;;
-    5) cmd_expose_local ;;
-    6) cmd_tunnel_setup ;;
-    7)
-      read -r -p "Enter profile (tunnel | cdn_origin_lock | standard): " p
-      cmd_firewall_mode "$p"
-      ;;
-    8) compose_cmd logs -f --tail=100 ;;
-    9) compose_cmd --profile tunnel restart ;;
-    10) cmd_backup ;;
-    11)
+    5) cmd_firewall_mode standard ;;
+    6) compose_cmd logs -f --tail=100 ;;
+    7) cmd_restart ;;
+    8) cmd_backup ;;
+    9)
       cd "$INSTALL_DIR"
       git pull --ff-only
+      update_env_var "FOXROUTER_BIND_HOST" "0.0.0.0"
+      sed -i '/^CLOUDFLARE_TUNNEL_TOKEN=/d; /^CLOUDFLARED_PROTOCOL=/d; /^FOXROUTER_TUNNEL_ORIGIN_PORT=/d' "$ENV_FILE"
+      cmd_firewall_mode standard
       COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
       ;;
-    12) cmd_tunnel_start ;;
-    13)
-      echo ""
-      echo "This permanently deletes ALL FoxRouter containers, volumes (accounts/db/certs),"
-      echo "images, ${INSTALL_DIR} and UFW rules. SSH is always preserved."
+    10)
+      echo "This permanently deletes FoxRouter containers, volumes and data. SSH is preserved."
       read -r -p "Type 'delete' to confirm: " confirm_delete
-      if [[ "$confirm_delete" == "delete" ]]; then
-        cmd_delete --yes
-      else
-        echo "Aborted."
-      fi
+      [[ "$confirm_delete" == "delete" ]] && cmd_delete --yes || echo "Aborted."
       ;;
     0) exit 0 ;;
     *) echo "Invalid option" >&2; exit 1 ;;
@@ -482,35 +355,26 @@ case "$1" in
   credentials)
     cmd_credentials
     ;;
-  cloudflare-auto)
+  cloudflare-dns)
     shift
-    cmd_cloudflare_auto "$@"
+    cmd_cloudflare_dns "$@"
     ;;
   expose-public)
     shift
     cmd_expose_public "$@"
     ;;
-  expose-local)
-    cmd_expose_local
-    ;;
   reset-password)
     cmd_reset_password
     ;;
-  tunnel-setup)
-    cmd_tunnel_setup "${2:-}"
-    ;;
-  tunnel-start|tunnel-restart)
-    cmd_tunnel_start
-    ;;
   firewall-mode)
-    cmd_firewall_mode "${2:-tunnel}"
+    cmd_firewall_mode "${2:-standard}"
     ;;
   logs)
     shift
     compose_cmd logs -f --tail=100 "$@"
     ;;
   restart)
-    compose_cmd --profile tunnel restart
+    cmd_restart
     ;;
   update)
     cd "$INSTALL_DIR"
@@ -523,6 +387,9 @@ case "$1" in
       exit 1
     fi
     git pull --ff-only
+    update_env_var "FOXROUTER_BIND_HOST" "0.0.0.0"
+    sed -i '/^CLOUDFLARE_TUNNEL_TOKEN=/d; /^CLOUDFLARED_PROTOCOL=/d; /^FOXROUTER_TUNNEL_ORIGIN_PORT=/d' "$ENV_FILE"
+    cmd_firewall_mode standard
     COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
     ;;
   backup)
@@ -545,7 +412,7 @@ case "$1" in
     if [[ "$PURGE" == "1" ]]; then
       cmd_delete "${PASSTHRU[@]+"${PASSTHRU[@]}"}"
     else
-      compose_cmd --profile tunnel down
+      compose_cmd down
       rm -f /usr/local/bin/foxrouter
       echo "FoxRouter containers stopped and CLI removed."
       echo "Volumes, ${INSTALL_DIR} and backups were preserved for safety."
