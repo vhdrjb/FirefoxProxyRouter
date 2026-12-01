@@ -245,6 +245,20 @@ func TestSignInStateMachinePoolsAndLocations(t *testing.T) {
 		t.Fatalf("expected sign-in state %q, got %q", StepEmailCode, current.State)
 	}
 
+	// Request a fresh OTP code via POST /v1/signin/{sessionId}/resend
+	resendResp := authReq(t, http.MethodPost, ts.URL+"/v1/signin/"+started.SessionID+"/resend", token, bytes.NewBufferString(`{}`), "application/json")
+	if resendResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resendResp.Body)
+		resendResp.Body.Close()
+		t.Fatalf("POST /v1/signin/%s/resend failed (%d): %s", started.SessionID, resendResp.StatusCode, b)
+	}
+	var resent SignInSessionView
+	_ = json.NewDecoder(resendResp.Body).Decode(&resent)
+	resendResp.Body.Close()
+	if resent.State != StepEmailCode {
+		t.Fatalf("expected resend to keep state %q, got %+v", StepEmailCode, resent)
+	}
+
 	// Submit OTP code 654321
 	verResp := authReq(t, http.MethodPost, ts.URL+"/v1/signin/"+started.SessionID+"/verify", token, bytes.NewBufferString(`{"code":"654321"}`), "application/json")
 	verResp.Body.Close()

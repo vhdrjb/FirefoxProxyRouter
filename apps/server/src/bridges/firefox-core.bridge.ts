@@ -540,6 +540,34 @@ export class FirefoxCoreBridge {
     return this.normalizeCoreSignInSession(res);
   }
 
+  async resendSignInCode(sessionId: string): Promise<SignInSession> {
+    if (this.simulationMode) {
+      const s = this.simSignIns.get(sessionId);
+      if (!s) {
+        throw new Error('Sign-in session not found');
+      }
+      if (s.state !== 'email_code' && s.state !== 'unblock_code') {
+        throw new Error(`Cannot resend verification code while session is in state "${s.state}"`);
+      }
+      s.promptMessage =
+        s.state === 'unblock_code'
+          ? `Sent a fresh unblock code to ${s.email}.`
+          : `Sent a fresh 6-digit verification code to ${s.email}.`;
+      s.errorMessage = null;
+      const { expectedCode: _ignored, ...publicView } = s;
+      return publicView;
+    }
+
+    const res = await this.requestJson<Record<string, unknown>>(
+      `/v1/signin/${encodeURIComponent(sessionId)}/resend`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+    return this.normalizeCoreSignInSession(res);
+  }
+
   private normalizeCoreSignInSession(
     raw: Record<string, unknown>,
     fallbackEmail = 'account@example.com',
@@ -745,6 +773,7 @@ export class FirefoxCoreBridge {
         api_relay_ech: config.apiRelayEch,
         hello_split: config.helloSplit,
         doh_servers: config.dohServers,
+        upstream_socks5: config.upstreamSocks5 ?? '',
       }),
     });
   }

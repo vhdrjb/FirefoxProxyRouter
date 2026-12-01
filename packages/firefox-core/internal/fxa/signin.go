@@ -15,7 +15,11 @@ import (
 // ErrnoRequestBlocked is FxA's "request blocked" errno: the sign-in looks
 // unusual (new location, many attempts) and must be repeated with an unblock
 // code that FxA emails on request.
-const ErrnoRequestBlocked = 125
+const (
+	ErrnoUnverifiedAccount = 104
+	ErrnoRequestBlocked    = 125
+	ErrnoUnverifiedSession = 138
+)
 
 // Errno returns the FxA API errno carried by err, or 0.
 func Errno(err error) int {

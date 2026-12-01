@@ -369,6 +369,10 @@ export async function registerPanelApiRoutes(
       if (!session) {
         return reply.code(404).send({ error: 'Sign-in session not found' });
       }
+      if (session.state === 'completed') {
+        wiseSwitcher.markBulkSessionCompleted(req.params.sessionId);
+        await wiseSwitcher.reconcileAllPools();
+      }
       return session;
     },
   );
@@ -384,6 +388,21 @@ export async function registerPanelApiRoutes(
         await wiseSwitcher.reconcileAllPools();
       }
       return session;
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    '/api/accounts/signin/:sessionId/resend',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      try {
+        const session = await coreBridge.resendSignInCode(req.params.sessionId);
+        return session;
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Failed to resend verification code',
+        });
+      }
     },
   );
 

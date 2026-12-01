@@ -43,6 +43,7 @@ type NetworkBypassPayload struct {
 	APIRelayECH        string   `json:"api_relay_ech"`
 	HelloSplit         string   `json:"hello_split"`
 	DoHServers         []string `json:"doh_servers"`
+	UpstreamSocks5     string   `json:"upstream_socks5,omitempty"`
 }
 
 type AccountView struct {
@@ -106,6 +107,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 			},
 		},
 	}
+	hellosplit.Set(s.bypass.HelloSplit)
+	if res, err := resolver.New(s.bypass.DoHServers, true); err == nil {
+		resolver.Set(res)
+	}
 	s.signIns = newSignInRegistry(s)
 	s.loadPersistedOrder()
 	return s, nil
@@ -133,6 +138,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/signin/start", s.auth(s.handleSignInStart))
 	mux.HandleFunc("GET /v1/signin/{sessionId}", s.auth(s.handleSignInGet))
 	mux.HandleFunc("POST /v1/signin/{sessionId}/verify", s.auth(s.handleSignInVerify))
+	mux.HandleFunc("POST /v1/signin/{sessionId}/resend", s.auth(s.handleSignInResend))
 	mux.HandleFunc("DELETE /v1/signin/{sessionId}", s.auth(s.handleSignInCancel))
 
 	mux.HandleFunc("POST /v1/backup/inspect", s.auth(s.handleBackupInspect))
@@ -344,6 +350,16 @@ func (s *Server) handleSignInVerify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
+func (s *Server) handleSignInResend(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("sessionId")
+	view, err := s.signIns.Resend(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
 func (s *Server) handleSignInCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("sessionId")
 	s.signIns.Cancel(id)
@@ -481,6 +497,10 @@ func (s *Server) handleNetworkBypassPut(w http.ResponseWriter, r *http.Request) 
 		if res, err := resolver.New(in.DoHServers, true); err == nil {
 			resolver.Set(res)
 		}
+	}
+	if err := controlplane.SetUpstreamSOCKS5(in.UpstreamSocks5); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	s.mu.Lock()

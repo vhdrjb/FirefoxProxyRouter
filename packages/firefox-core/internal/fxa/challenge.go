@@ -25,11 +25,12 @@ const (
 	fxaAPIHost = "https://api.accounts.firefox.com"
 	fxaSiteURL = "https://accounts.firefox.com/"
 
-	// fastlySolveTimeout bounds one full challenge-solving attempt. It is
-	// deliberately longer than a single API call because solving involves
-	// several sequential requests (page, script, challenge answer,
-	// post-back, probe).
-	fastlySolveTimeout = 60 * time.Second
+	// fastlySolveTimeout bounds an automated PoW/PAT challenge attempt.
+	// When an interactive CAPTCHA solver is attached on ctx, we allow up to
+	// fastlyCaptchaTimeout so the user has time to read and type the image.
+	fastlySolveTimeout   = 60 * time.Second
+	fastlyCaptchaTimeout = 5 * time.Minute
+	fastlyHTTPTimeout    = 30 * time.Second
 
 	// maxPostBackRounds caps follow-up challenge rounds returned by
 	// fst-post-back ({ch, tok} responses). Fastly issues a new image after
@@ -101,7 +102,11 @@ func solveFastlyChallenge(ctx context.Context) error {
 	}
 	defer func() { <-challengeSolveSlot }()
 
-	ctx, cancel := context.WithTimeout(ctx, fastlySolveTimeout)
+	timeout := fastlySolveTimeout
+	if captchaSolverFrom(ctx) != nil {
+		timeout = fastlyCaptchaTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	// Prefer the host that actually rejected the API request, but fall
@@ -140,7 +145,7 @@ func solveChallengeOnHost(ctx context.Context, base string) error {
 	client := &http.Client{
 		Transport: controlplane.Transport(),
 		Jar:       jar,
-		Timeout:   fastlySolveTimeout,
+		Timeout:   fastlyHTTPTimeout,
 	}
 	pageURL := base + "/"
 

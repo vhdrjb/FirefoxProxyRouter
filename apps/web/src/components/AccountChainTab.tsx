@@ -233,6 +233,7 @@ export function AccountChainTab({
   const [loginPassword, setLoginPassword] = useState('');
   const [activeSession, setActiveSession] = useState<SignInSession | null>(null);
   const [otpCode, setOtpCode] = useState('');
+  const [resendingCode, setResendingCode] = useState(false);
 
   // Bulk & Zip state
   const [bulkText, setBulkText] = useState('');
@@ -382,6 +383,20 @@ export function AccountChainTab({
     }
     setActiveSession(null);
     setOtpCode('');
+  };
+
+  const handleResendOtp = async () => {
+    if (!activeSession || resendingCode) return;
+    setResendingCode(true);
+    try {
+      const updated = await api.resendSignInCode(activeSession.sessionId);
+      setActiveSession(updated);
+      onNotify('info', updated.promptMessage || `Requested a fresh code for ${updated.email}`);
+    } catch (err) {
+      onNotify('warning', err instanceof Error ? err.message : 'Could not resend verification code');
+    } finally {
+      setResendingCode(false);
+    }
   };
 
   const handleResumeBulkChallenge = async (sessionId: string) => {
@@ -830,15 +845,27 @@ export function AccountChainTab({
                 )}
 
                 <div>
-                  <label className="block text-slate-300 mb-1">
-                    {activeSession.state === 'captcha'
-                      ? 'Characters in the image'
-                      : activeSession.state === 'totp'
-                        ? '6-digit Authenticator (TOTP) code'
-                        : activeSession.state === 'unblock_code'
-                          ? 'Unblock code from email'
-                          : '6-digit verification code'}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-300">
+                      {activeSession.state === 'captcha'
+                        ? 'Characters in the image'
+                        : activeSession.state === 'totp'
+                          ? '6-digit Authenticator (TOTP) code'
+                          : activeSession.state === 'unblock_code'
+                            ? 'Unblock code from email'
+                            : '6-digit verification code'}
+                    </label>
+                    {(activeSession.state === 'email_code' || activeSession.state === 'unblock_code') && (
+                      <button
+                        type="button"
+                        disabled={resendingCode}
+                        onClick={() => void handleResendOtp()}
+                        className="text-xs font-medium text-cyan-300 hover:text-cyan-200 disabled:opacity-50"
+                      >
+                        {resendingCode ? 'Sending...' : 'Resend Code'}
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="text"
                     autoFocus

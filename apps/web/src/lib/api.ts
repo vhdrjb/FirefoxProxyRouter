@@ -215,6 +215,13 @@ class PanelApiClient {
     });
   }
 
+  async resendSignInCode(sessionId: string): Promise<SignInSession> {
+    return this.request(`/api/accounts/signin/${encodeURIComponent(sessionId)}/resend`, {
+      method: 'POST',
+      body: '{}',
+    });
+  }
+
   async cancelSignIn(sessionId: string): Promise<void> {
     await this.request(`/api/accounts/signin/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',

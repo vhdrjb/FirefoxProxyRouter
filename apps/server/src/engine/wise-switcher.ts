@@ -557,9 +557,9 @@ export class WiseSwitcherSupervisor extends EventEmitter {
           const password = decryptSecret(item.encryptedPassword, this.dbContext.masterKey);
           let session = await this.coreBridge.startSignIn(item.email, password);
 
-          // Wait briefly while Go foxrouter-core transitions out of 'starting'
-          for (let attempt = 0; attempt < 25 && session.state === 'starting'; attempt++) {
-            await new Promise((r) => setTimeout(r, 400));
+          // Wait while Go foxrouter-core finishes Fastly PoW/PAT + FxA login
+          for (let attempt = 0; attempt < 90 && session.state === 'starting'; attempt++) {
+            await new Promise((r) => setTimeout(r, 500));
             const polled = await this.coreBridge.getSignInSession(session.sessionId);
             if (polled) {
               session = polled;

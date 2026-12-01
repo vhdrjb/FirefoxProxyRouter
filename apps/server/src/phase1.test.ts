@@ -256,4 +256,67 @@ describe('Phase 1 — SQLite WAL Database & Drizzle Repositories', () => {
 
     await app.close();
   });
+
+  it('supports OTP sign-in resend endpoint and upstream SOCKS5 bypass settings', async () => {
+    const dataDir = makeTempDir();
+    const { app, bootInfo } = await createServer({ dataDir });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: bootInfo.generatedInitialPassword },
+    });
+    const { token } = loginRes.json<{ token: string }>();
+
+    const startRes = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/signin/start',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { email: 'user+otp@example.com', password: 'StrongPassword123!' },
+    });
+    expect(startRes.statusCode).toBe(200);
+    const started = startRes.json<{ sessionId: string; state: string; promptMessage: string | null }>();
+    expect(started.state).toBe('email_code');
+
+    const resendRes = await app.inject({
+      method: 'POST',
+      url: `/api/accounts/signin/${started.sessionId}/resend`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: {},
+    });
+    expect(resendRes.statusCode).toBe(200);
+    const resent = resendRes.json<{ state: string; promptMessage: string | null }>();
+    expect(resent.state).toBe('email_code');
+    expect(resent.promptMessage).toContain('Sent a fresh 6-digit verification code');
+
+    const verifyRes = await app.inject({
+      method: 'POST',
+      url: `/api/accounts/signin/${started.sessionId}/verify`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { code: '123456' },
+    });
+    expect(verifyRes.statusCode).toBe(200);
+    expect(verifyRes.json<{ state: string }>().state).toBe('completed');
+
+    const bypassRes = await app.inject({
+      method: 'PUT',
+      url: '/api/routing/network-bypass',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        apiRelayUrl: '',
+        apiRelayEnabled: false,
+        sharedRelayEnabled: true,
+        apiRelayEch: 'on',
+        helloSplit: 'auto',
+        dohServers: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+        upstreamSocks5: 'socks5://127.0.0.1:40000',
+      },
+    });
+    expect(bypassRes.statusCode).toBe(200);
+    expect(bypassRes.json<{ config: { upstreamSocks5: string } }>().config.upstreamSocks5).toBe(
+      'socks5://127.0.0.1:40000',
+    );
+
+    await app.close();
+  });
 });
