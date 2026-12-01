@@ -117,11 +117,21 @@ cmd_credentials() {
   echo "Bootstrap Pass   : ${FOXROUTER_ADMIN_PASSWORD:-(changed in panel)}"
 }
 
+compose_up_recreate() {
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  if [[ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]]; then
+    compose_cmd --profile tunnel up -d --force-recreate "$@"
+  else
+    compose_cmd up -d --force-recreate "$@"
+  fi
+}
+
 cmd_reset_password() {
   local new_pass
   new_pass="$(openssl rand -hex 10)"
   update_env_var "FOXROUTER_ADMIN_PASSWORD" "$new_pass"
-  compose_cmd up -d foxrouter-panel
+  compose_up_recreate
   echo "Updated FOXROUTER_ADMIN_PASSWORD in ${ENV_FILE} -> ${new_pass}"
 }
 
@@ -135,8 +145,8 @@ cmd_tunnel_setup() {
     exit 1
   fi
   update_env_var "CLOUDFLARE_TUNNEL_TOKEN" "$token"
-  compose_cmd --profile tunnel up -d cloudflared
-  echo "Cloudflare Tunnel container started in outbound QUIC mode (0 open public ports required)."
+  compose_cmd --profile tunnel up -d --force-recreate cloudflared
+  echo "Cloudflare Tunnel container started in outbound HTTP/2 TLS mode (0 open public ports required)."
 }
 
 cmd_cloudflare_auto() {
@@ -167,10 +177,9 @@ cmd_cloudflare_auto() {
 
   if [[ -z "$api_token" ]]; then
     echo "=== Automatic Cloudflare Subdomain & Tunnel Provisioning ==="
-    echo "Create an API Token at https://dash.cloudflare.com/profile/api-tokens with:"
-    echo "  1) Account -> Cloudflare Tunnel -> Edit"
-    echo "  2) Zone    -> Zone              -> Read"
-    echo "  3) Zone    -> DNS               -> Edit"
+    echo "Create an API Token at https://dash.cloudflare.com/profile/api-tokens -> 'Start from scratch':"
+    echo "  Policy 1 (Account - All accounts) : Cloudflare Tunnel -> Edit"
+    echo "  Policy 2 (Zone    - All zones)    : Zone -> Read, DNS -> Edit"
     echo ""
     read -r -p "Cloudflare API Token: " api_token
   fi
@@ -264,8 +273,8 @@ PY
 
   if [[ -n "$cf_token_out" ]]; then
     update_env_var "CLOUDFLARE_TUNNEL_TOKEN" "$cf_token_out"
-    echo "-> Starting dedicated 'cloudflared' QUIC edge container..."
-    compose_cmd --profile tunnel up -d cloudflared
+    echo "-> Starting dedicated 'cloudflared' HTTP/2 TLS edge container..."
+    compose_cmd --profile tunnel up -d --force-recreate cloudflared
   fi
 
   echo ""
@@ -302,7 +311,7 @@ cmd_expose_public() {
   cmd_firewall_mode "standard"
 
   echo "-> Recreating FoxRouter containers with 0.0.0.0:${panel_port} binding..."
-  compose_cmd up -d --force-recreate
+  compose_up_recreate
 
   echo ""
   echo "======================================================================"
@@ -317,7 +326,7 @@ cmd_expose_local() {
   source "$ENV_FILE"
   update_env_var "FOXROUTER_BIND_HOST" "127.0.0.1"
   cmd_firewall_mode "tunnel"
-  compose_cmd up -d --force-recreate
+  compose_up_recreate
   echo "Panel locked back to 127.0.0.1:${FOXROUTER_PANEL_PORT:-3000} (zero public panel ports)."
 }
 
@@ -379,7 +388,7 @@ interactive_menu() {
     11)
       cd "$INSTALL_DIR"
       git pull --ff-only
-      COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_cmd up -d --build --force-recreate
+      COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
       ;;
     0) exit 0 ;;
     *) echo "Invalid option" >&2; exit 1 ;;
@@ -431,7 +440,7 @@ case "$1" in
   update)
     cd "$INSTALL_DIR"
     git pull --ff-only
-    COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_cmd up -d --build --force-recreate
+    COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
     ;;
   backup)
     cmd_backup

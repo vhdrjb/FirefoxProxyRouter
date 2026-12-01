@@ -56,6 +56,11 @@ describe('Phase 6 — Hardened Docker Packaging, Ubuntu Installer & CLI Verifica
     expect(coreDockerContent).toContain('CGO_ENABLED=0');
     expect(panelDockerContent).toContain('USER 10002:10002');
     expect(panelDockerContent).toContain('HEALTHCHECK');
+
+    // Container Fastify must bind 0.0.0.0 so Docker host 127.0.0.1:3000 port forwarding succeeds,
+    // and cloudflared must default to HTTP/2 TLS (--protocol ${CLOUDFLARED_PROTOCOL:-http2}) so UDP/QUIC blocks don't cause Error 1033
+    expect(composeContent).toContain('HOST: 0.0.0.0');
+    expect(composeContent).toContain('${CLOUDFLARED_PROTOCOL:-http2}');
   });
 
   it('executes install.sh dry-run across tunnel, cdn_origin_lock, and standard stealth profiles cleanly', () => {

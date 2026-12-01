@@ -223,6 +223,7 @@ FOXROUTER_SOCKS_PASSWORD=${socks_pass}
 THREEXUI_USERNAME=admin
 THREEXUI_PASSWORD=${xui_pass}
 CLOUDFLARE_TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}
+CLOUDFLARED_PROTOCOL=http2
 EOF
 }
 
@@ -383,10 +384,9 @@ if [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
       FIREWALL_PROFILE="tunnel"
       echo ""
       echo "--- Automatic Cloudflare Subdomain & Tunnel Setup ---"
-      echo "  Required Cloudflare API Token Permissions:"
-      echo "    - Account -> Cloudflare Tunnel -> Edit"
-      echo "    - Zone    -> Zone              -> Read"
-      echo "    - Zone    -> DNS               -> Edit"
+      echo "  Create a Custom Token at https://dash.cloudflare.com/profile/api-tokens -> 'Start from scratch':"
+      echo "    Policy 1 (Account - All accounts) : Cloudflare Tunnel -> Edit"
+      echo "    Policy 2 (Zone    - All zones)    : Zone -> Read, DNS -> Edit"
       echo "  (Leave API Token blank if you prefer to paste an existing eyJh... Tunnel Token)"
       if [[ -z "$CF_API_TOKEN" ]]; then
         read -r -p "Cloudflare API Token: " CF_API_TOKEN
@@ -399,6 +399,10 @@ if [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
         CF_PANEL_SUBDOMAIN="${input_panel_sub:-$CF_PANEL_SUBDOMAIN}"
         read -r -p "Subscription Subdomain prefix or FQDN [default: ${CF_SUB_SUBDOMAIN}]: " input_sub_sub
         CF_SUB_SUBDOMAIN="${input_sub_sub:-$CF_SUB_SUBDOMAIN}"
+        read -r -p "Also open direct Public IP access (http://<VPS-IP>:${PANEL_PORT}) for domestic fallback? [y/N]: " input_hybrid
+        if [[ "${input_hybrid:-N}" =~ ^[Yy]$ ]]; then
+          FIREWALL_PROFILE="standard"
+        fi
       else
         read -r -p "Existing cloudflared Tunnel Token (eyJh..., or Enter to skip): " CF_TUNNEL_TOKEN
       fi
@@ -485,8 +489,12 @@ else
     docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --force-recreate
 fi
 
+# Ensure non-root UIDs (10002 foxpanel, 10001 foxcore) own named volume roots under classic Docker builder
+docker run --rm -v firefox-proxy-router_panel_data:/data alpine:3.21 chown -R 10002:10002 /data >/dev/null 2>&1 || true
+docker run --rm -v firefox-proxy-router_firefox_core_data:/data alpine:3.21 chown -R 10001:10001 /data >/dev/null 2>&1 || true
+
 echo "  -> Waiting for FoxRouter Control Panel API to become healthy..."
-for _ in $(seq 1 30); do
+for _ in $(seq 1 45); do
   if curl -fsS "http://127.0.0.1:${PANEL_PORT}/api/health" >/dev/null 2>&1; then
     break
   fi

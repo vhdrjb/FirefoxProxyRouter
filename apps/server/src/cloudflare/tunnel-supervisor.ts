@@ -100,6 +100,36 @@ export class CloudflareTunnelSupervisor {
       }
     }
 
+    let effectiveTunnelStatus: TunnelHealthStatus =
+      row?.mode === 'tunnel' ? this.tunnelStatus : 'disconnected';
+    const effectiveEdgePops = row?.mode === 'tunnel' ? [...this.connectedEdgePops] : [];
+
+    // Probe external Docker `foxrouter-cloudflared` metrics on shared loopback (127.0.0.1:20241)
+    if (
+      row?.mode === 'tunnel' &&
+      effectiveTunnelStatus !== 'healthy' &&
+      !this.cfApi.simulationMode
+    ) {
+      try {
+        const res = await fetch('http://127.0.0.1:20241/ready', {
+          signal: AbortSignal.timeout(800),
+        });
+        if (res.ok) {
+          const body = (await res.json()) as { readyConnections?: number };
+          if ((body.readyConnections ?? 0) > 0) {
+            effectiveTunnelStatus = 'healthy';
+            if (effectiveEdgePops.length === 0) {
+              effectiveEdgePops.push(`HTTP2/QUIC (${body.readyConnections} conns)`);
+            }
+          } else {
+            effectiveTunnelStatus = 'connecting';
+          }
+        }
+      } catch {
+        // External cloudflared metrics endpoint not running yet
+      }
+    }
+
     return {
       mode: (row?.mode as CloudflareMode) ?? 'off',
       rootDomain: row?.rootDomain ?? '',
@@ -109,8 +139,8 @@ export class CloudflareTunnelSupervisor {
       hasApiToken: Boolean(row?.encryptedApiToken),
       accountId: row?.accountId ?? '',
       zoneId: row?.zoneId ?? '',
-      tunnelStatus: row?.mode === 'tunnel' ? this.tunnelStatus : 'disconnected',
-      connectedEdgePops: row?.mode === 'tunnel' ? [...this.connectedEdgePops] : [],
+      tunnelStatus: effectiveTunnelStatus,
+      connectedEdgePops: effectiveEdgePops,
       panelHostname: row?.panelHostname ?? '',
       subHostname: row?.subHostname ?? '',
       cleanIps,
@@ -480,9 +510,10 @@ export class CloudflareTunnelSupervisor {
 
     try {
       const bin = process.env.CLOUDFLARED_BIN ?? 'cloudflared';
+      const protocol = process.env.CLOUDFLARED_PROTOCOL ?? 'http2';
       const proc = spawn(
         bin,
-        ['tunnel', '--no-autoupdate', '--protocol', 'quic', 'run', '--token', tunnelToken],
+        ['tunnel', '--no-autoupdate', '--protocol', protocol, 'run', '--token', tunnelToken],
         {
           stdio: ['ignore', 'pipe', 'pipe'],
         },
