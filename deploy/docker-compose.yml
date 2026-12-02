@@ -21,9 +21,8 @@ services:
       - no-new-privileges:true
     environment:
       NODE_ENV: production
-      # Host networking lets Fastify and provisioned V2Ray inbounds listen directly on the VPS;
-      # UFW governs inbound reachability.
-      HOST: ${FOXROUTER_BIND_HOST:-0.0.0.0}
+      # Keep the app port private on loopback; Nginx serves the panel on standard HTTP port 80.
+      HOST: ${FOXROUTER_BIND_HOST:-127.0.0.1}
       PORT: ${FOXROUTER_PANEL_PORT:-3000}
       FOXROUTER_DATA_DIR: /var/lib/foxrouter-panel
       FOXROUTER_MASTER_KEY: ${FOXROUTER_MASTER_KEY}
@@ -38,6 +37,19 @@ services:
       FOXROUTER_PUBLIC_HOST: ${FOXROUTER_PUBLIC_HOST:-}
     volumes:
       - panel_data:/var/lib/foxrouter-panel
+
+  foxrouter-nginx:
+    image: nginx:alpine
+    container_name: foxrouter-nginx
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - foxrouter-panel
+    environment:
+      FOXROUTER_PANEL_PORT: ${FOXROUTER_PANEL_PORT:-3000}
+      NGINX_ENVSUBST_FILTER: '^FOXROUTER_PANEL_PORT$'
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
 
   firefox-core:
     build:

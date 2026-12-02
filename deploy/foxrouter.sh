@@ -23,9 +23,9 @@ Commands:
   status           Show Docker service health and panel reachability
   credentials      Display panel URL & admin credentials from .env
   cloudflare-dns   Create DNS-only A records pointing hostnames to the VPS public IPv4
-  expose-public    Bind the panel to 0.0.0.0 and allow its port through UFW
+  expose-public    Serve the panel through Nginx on port 80 (no :3000 URL)
   reset-password   Generate and apply a new random admin password
-  firewall-mode    Apply the direct VPS firewall profile (SSH preserved)
+  firewall-mode    Allow Nginx HTTP and V2Ray ports (SSH preserved)
   logs [service]   Tail live container logs
   restart          Restart all FoxRouter containers cleanly
   update           Pull latest git commits and rebuild containers with zero data loss
@@ -105,19 +105,13 @@ cmd_credentials() {
   fi
   # shellcheck disable=SC1090
   source "$ENV_FILE"
-  local bind_host="${FOXROUTER_BIND_HOST:-0.0.0.0}"
+  local bind_host="${FOXROUTER_BIND_HOST:-127.0.0.1}"
   local panel_port="${FOXROUTER_PANEL_PORT:-3000}"
-  local pub_host="${FOXROUTER_PUBLIC_HOST:-}"
+  local pub_host="${FOXROUTER_PUBLIC_HOST:-$(detect_public_ip)}"
 
-  echo "Local Panel URL  : http://${bind_host}:${panel_port}"
-  if [[ -n "${FOXROUTER_CF_PANEL_HOSTNAME:-}" ]]; then
-    echo "Domain Panel URL : http://${FOXROUTER_CF_PANEL_HOSTNAME}:${panel_port}"
-  fi
-  if [[ "$bind_host" == "0.0.0.0" ]]; then
-    local shown_ip="${pub_host:-$(detect_public_ip)}"
-    if [[ -n "$shown_ip" ]]; then
-      echo "Public Panel URL : http://${shown_ip}:${panel_port}"
-    fi
+  echo "Private app URL  : http://${bind_host}:${panel_port} (Nginx upstream)"
+  if [[ -n "$pub_host" ]]; then
+    echo "Panel URL        : http://${pub_host}/"
   fi
   echo "Admin Username   : ${FOXROUTER_ADMIN_USER:-admin}"
   echo "Bootstrap Pass   : ${FOXROUTER_ADMIN_PASSWORD:-(changed in panel)}"
@@ -203,37 +197,32 @@ PYCODE
 
 cmd_expose_public() {
   local host_arg="${1:-}"
-  local port_arg="${2:-}"
 
   # shellcheck disable=SC1090
   source "$ENV_FILE"
-  local panel_port="${port_arg:-${FOXROUTER_PANEL_PORT:-3000}}"
+  local panel_port="${FOXROUTER_PANEL_PORT:-3000}"
   local pub_host="${host_arg:-${FOXROUTER_PUBLIC_HOST:-$(detect_public_ip)}}"
 
   if [[ -z "$host_arg" && -t 0 ]]; then
-    read -r -p "Public Domain or IP [default: ${pub_host}]: " in_h
+    read -r -p "Public domain or IP [default: ${pub_host}]: " in_h
     pub_host="${in_h:-$pub_host}"
-    read -r -p "Public Panel TCP Port [default: ${panel_port}]: " in_p
-    panel_port="${in_p:-$panel_port}"
   fi
 
-  update_env_var "FOXROUTER_BIND_HOST" "0.0.0.0"
-  update_env_var "FOXROUTER_PANEL_PORT" "$panel_port"
+  update_env_var "FOXROUTER_BIND_HOST" "127.0.0.1"
   if [[ -n "$pub_host" ]]; then
     update_env_var "FOXROUTER_PUBLIC_HOST" "$pub_host"
   fi
 
-  echo "-> Updating UFW firewall to allow public Panel TCP port ${panel_port}..."
-  cmd_firewall_mode "standard"
-
-  echo "-> Recreating FoxRouter containers with 0.0.0.0:${panel_port} binding..."
+  echo "-> Enabling Nginx on HTTP port 80; panel upstream remains loopback-only on port ${panel_port}."
+  cmd_firewall_mode standard
   compose_up_recreate
 
   echo ""
   echo "======================================================================"
-  echo "  FoxRouter Panel Exposed on Public IP / Domain!"
-  echo "  Open in browser  : http://${pub_host}:${panel_port}"
+  echo "  Panel URL        : http://${pub_host}/"
+  echo "  Private upstream : http://127.0.0.1:${panel_port}"
   echo "  Admin Username   : ${FOXROUTER_ADMIN_USER:-admin}"
+  echo "  Note: HTTP is unencrypted. Configure TLS before using over untrusted networks."
   echo "======================================================================"
 }
 
@@ -250,7 +239,7 @@ cmd_firewall_mode() {
   bash "${INSTALL_DIR}/deploy/install.sh" --firewall-profile standard --panel-port "$port" --ssh-port "$ssh_port" --dry-run --output-dir /tmp/foxrouter-fw
   bash /tmp/foxrouter-fw/ufw-apply.sh
   rm -rf /tmp/foxrouter-fw
-  echo "Applied direct VPS firewall profile; SSH port ${SSH_PORT:-22} is preserved."
+  echo "Applied direct VPS firewall profile; SSH port ${ssh_port} is preserved. Nginx listens on port 80; the panel upstream port remains private."
 }
 
 cmd_restart() {
@@ -303,7 +292,7 @@ interactive_menu() {
   echo "  1) Stack Status & Health"
   echo "  2) Show Panel URL & Credentials"
   echo "  3) Sync DNS-only A records to the VPS public IPv4"
-  echo "  4) Expose Panel on Public IP / Domain"
+  echo "  4) Serve Panel through Nginx on Port 80"
   echo "  5) Apply Direct VPS Firewall (SSH preserved)"
   echo "  6) View Live Container Logs"
   echo "  7) Restart Stack"
@@ -325,7 +314,7 @@ interactive_menu() {
     9)
       cd "$INSTALL_DIR"
       git pull --ff-only
-      update_env_var "FOXROUTER_BIND_HOST" "0.0.0.0"
+      update_env_var "FOXROUTER_BIND_HOST" "127.0.0.1"
       sed -i '/^CLOUDFLARE_TUNNEL_TOKEN=/d; /^CLOUDFLARED_PROTOCOL=/d; /^FOXROUTER_TUNNEL_ORIGIN_PORT=/d' "$ENV_FILE"
       cmd_firewall_mode standard
       COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build
@@ -387,7 +376,7 @@ case "$1" in
       exit 1
     fi
     git pull --ff-only
-    update_env_var "FOXROUTER_BIND_HOST" "0.0.0.0"
+    update_env_var "FOXROUTER_BIND_HOST" "127.0.0.1"
     sed -i '/^CLOUDFLARE_TUNNEL_TOKEN=/d; /^CLOUDFLARED_PROTOCOL=/d; /^FOXROUTER_TUNNEL_ORIGIN_PORT=/d' "$ENV_FILE"
     cmd_firewall_mode standard
     COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 compose_up_recreate --build

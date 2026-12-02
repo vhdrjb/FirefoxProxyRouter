@@ -73,6 +73,52 @@ func startEchoServer(t *testing.T) string {
 	return ln.Addr().String()
 }
 
+func TestSleepingPoolSnapshotKeepsPersistedActiveAccount(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := accounts.OpenStore(dataDir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := store.Save(accounts.Account{
+		ID:      "fx-acc-1",
+		Email:   "one@example.test",
+		Status:  accounts.StatusReady,
+		AddedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("save account: %v", err)
+	}
+
+	spec := PoolSpec{
+		ID:         "pool-default",
+		Name:       "Primary",
+		ListenHost: "127.0.0.1",
+		ListenPort: 0,
+		AccountIDs: []string{"fx-acc-1"},
+		IsDefault:  true,
+	}
+	sup := NewSupervisor(dataDir, "", store)
+	if _, err := sup.UpsertPool(spec); err != nil {
+		t.Fatalf("upsert pool: %v", err)
+	}
+	if err := sup.SwitchAccountNow(spec.ID, "fx-acc-1"); err != nil {
+		t.Fatalf("activate account: %v", err)
+	}
+	if got := sup.ListPools()[0].ActiveAccountID; got != "fx-acc-1" {
+		t.Fatalf("sleeping pool lost its selected account, got %q", got)
+	}
+	sup.Shutdown()
+
+	// A fresh supervisor must restore the same selection from the pool state file.
+	restarted := NewSupervisor(dataDir, "", store)
+	t.Cleanup(restarted.Shutdown)
+	if _, err := restarted.UpsertPool(spec); err != nil {
+		t.Fatalf("upsert restarted pool: %v", err)
+	}
+	if got := restarted.ListPools()[0].ActiveAccountID; got != "fx-acc-1" {
+		t.Fatalf("restart lost persisted active account, got %q", got)
+	}
+}
+
 func TestMultiPortPoolsZeroDropSwitchAndPortPolicy(t *testing.T) {
 	dataDir := t.TempDir()
 	store, err := accounts.OpenStore(dataDir)

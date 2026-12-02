@@ -414,7 +414,8 @@ class PanelApiClient {
     mode: string;
     panelHostname: string;
     publicIp: string;
-    panelPort: number;
+    publicPort: number;
+    upstreamPort: number;
     dnsOnly: true;
     findings: Array<{
       code: string;
