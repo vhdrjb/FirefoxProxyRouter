@@ -28,6 +28,12 @@ import type { TelemetryCollector } from '../engine/telemetry.js';
 import type { WiseSwitcherSupervisor } from '../engine/wise-switcher.js';
 import { executeConnectionProbe } from '../engine/connection-tester.js';
 import { testVlessShareUri } from '../engine/vless-config-tester.js';
+import {
+  buildRealityConversion,
+  generateRealityKeypair,
+  generateShortId,
+  isRealityConvertible,
+} from '../engine/reality-convert.js';
 import { compileXrayRoutingTemplate } from '../engine/xray-routing-compiler.js';
 import {
   decryptSecret,
@@ -601,15 +607,22 @@ export async function registerPanelApiRoutes(
       process.env.FOXROUTER_PUBLIC_HOST ||
       (req.headers.host?.split(':')[0] || '127.0.0.1');
 
-    const enriched = inbounds.map((inb) => ({
-      ...inb,
-      clients: inb.clients.map((c) => ({
-        ...c,
-        links: generateClientShareLinks(inb, c, {
-          publicHost,
-        }),
-      })),
-    }));
+    const enriched = inbounds.map((inb) => {
+      // Never ship raw engine settings (they may contain the REALITY private key) to the browser.
+      const safeInbound = { ...inb } as Record<string, unknown>;
+      delete safeInbound.rawStreamSettingsJson;
+      delete safeInbound.rawSettingsJson;
+      delete safeInbound.rawSniffingJson;
+      return {
+        ...safeInbound,
+        clients: inb.clients.map((c) => ({
+          ...c,
+          links: generateClientShareLinks(inb, c, {
+            publicHost,
+          }),
+        })),
+      };
+    });
 
     return {
       inbounds: enriched,
@@ -692,6 +705,106 @@ export async function registerPanelApiRoutes(
       return reply.code(500).send({ error: message });
     }
   });
+
+  app.post<{ Params: { id: string } }>(
+    '/api/inbounds/:id/convert-to-reality',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      const inboundId = Number(req.params.id);
+      if (!Number.isInteger(inboundId) || inboundId < 1) {
+        return reply.code(400).send({ error: 'Invalid inbound id' });
+      }
+      const body = z
+        .object({
+          sni: z.string().trim().min(1).max(253).optional(),
+        })
+        .parse(req.body ?? {});
+      const sni = body.sni ?? 'www.microsoft.com';
+
+      const inbound = await threeXUiBridge.getInbound(inboundId);
+      if (!inbound) return reply.code(404).send({ error: 'Inbound not found' });
+
+      const eligibility = isRealityConvertible(inbound);
+      if (!eligibility.convertible) {
+        return reply.code(409).send({ error: eligibility.reason });
+      }
+
+      let keypair: { privateKey: string; publicKey: string };
+      try {
+        keypair = await generateRealityKeypair(process.env.XRAY_BIN ?? '/usr/local/bin/xray');
+      } catch (error) {
+        req.log.error({ err: error, inboundId }, 'REALITY keypair generation failed');
+        return reply.code(500).send({
+          error: error instanceof Error ? error.message : 'Could not generate REALITY keys.',
+        });
+      }
+
+      const conversion = buildRealityConversion({
+        inbound,
+        sni,
+        keypair,
+        shortId: generateShortId(),
+      });
+
+      let updated;
+      try {
+        updated = await threeXUiBridge.updateInbound(inboundId, conversion.patch);
+      } catch (error) {
+        req.log.error({ err: error, inboundId }, 'Failed to persist the REALITY conversion');
+        return reply.code(500).send({
+          error: error instanceof Error ? error.message : 'Failed to persist the REALITY conversion.',
+        });
+      }
+
+      try {
+        await syncXrayRoutingNow();
+      } catch (error) {
+        req.log.error({ err: error, inboundId }, 'REALITY conversion saved but engine sync failed');
+        return reply.code(502).send({
+          error:
+            'The inbound was converted but the engine failed to reload — check Test & Logs. ' +
+            (error instanceof Error ? error.message : String(error)),
+        });
+      }
+
+      // Resolve the public host the same way GET /api/inbounds does, for share links.
+      const dnsConfig = dbContext.db
+        .select({ mode: cloudflareSettings.mode, panelHostname: cloudflareSettings.panelHostname })
+        .from(cloudflareSettings)
+        .get();
+      const publicHost =
+        (dnsConfig?.mode === 'direct_dns' ? dnsConfig.panelHostname : '') ||
+        process.env.FOXROUTER_PUBLIC_HOST ||
+        (req.headers.host?.split(':')[0] || '127.0.0.1');
+
+      // Explicit minimal payload — never leak the REALITY private key stored server-side.
+      return {
+        ok: true,
+        inbound: {
+          id: updated.id,
+          remark: updated.remark,
+          listen: updated.listen,
+          port: updated.port,
+          transport: updated.transport,
+          security: updated.security,
+          sni: updated.sni,
+          path: updated.path,
+          realityPublicKey: updated.realityPublicKey,
+          realityShortId: updated.realityShortId,
+          realityDest: updated.realityDest,
+        },
+        transportChanged:
+          conversion.transportChanged
+            ? { from: conversion.transportFrom, to: conversion.transportTo }
+            : null,
+        links: updated.clients.map((client) => ({
+          email: client.email,
+          subId: client.subId,
+          uri: generateClientShareLinks(updated, client, { publicHost })[0]?.uri ?? null,
+        })),
+      };
+    },
+  );
 
   app.put<{ Params: { id: string } }>(
     '/api/inbounds/:id',

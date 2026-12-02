@@ -16,6 +16,7 @@ import {
   XCircle,
   Info,
   MinusCircle,
+  Lock,
 } from 'lucide-react';
 import type { ProxyPool, StreamSecurity, StreamTransport, V2RayProtocol } from '@foxrouter/shared';
 import {
@@ -24,6 +25,7 @@ import {
   type EnrichedV2RayInbound,
   type InboundDiagnosticsResult,
   type VlessConfigTestResult,
+  type ConvertInboundToRealityResult,
   formatBytes,
 } from '../lib/api.js';
 import { GlassCard, ModalDialog, StatusPill } from './Primitives.js';
@@ -98,6 +100,11 @@ export function InboundsTab({
   const [vlessTestResult, setVlessTestResult] = useState<VlessConfigTestResult | null>(null);
   const [vlessTestError, setVlessTestError] = useState('');
   const [vlessTestRunning, setVlessTestRunning] = useState(false);
+  const [convertTarget, setConvertTarget] = useState<EnrichedV2RayInbound | null>(null);
+  const [convertSni, setConvertSni] = useState('www.microsoft.com');
+  const [converting, setConverting] = useState(false);
+  const [convertError, setConvertError] = useState('');
+  const [convertResult, setConvertResult] = useState<ConvertInboundToRealityResult | null>(null);
 
   const [addClientInboundId, setAddClientInboundId] = useState<number | null>(null);
   const [newClientEmail, setNewClientEmail] = useState('');
@@ -171,6 +178,45 @@ export function InboundsTab({
     anchor.download = 'foxrouter-vless-config-test.json';
     anchor.click();
     URL.revokeObjectURL(url);
+  };
+
+  const startConvert = (inb: EnrichedV2RayInbound) => {
+    setConvertTarget(inb);
+    setConvertSni('www.microsoft.com');
+    setConverting(false);
+    setConvertError('');
+    setConvertResult(null);
+  };
+
+  const closeConvert = () => {
+    if (converting) return;
+    setConvertTarget(null);
+    setConvertError('');
+    setConvertResult(null);
+  };
+
+  const runConvert = async () => {
+    if (!convertTarget || converting) return;
+    setConverting(true);
+    setConvertError('');
+    try {
+      const result = await api.convertInboundToReality(convertTarget.id, convertSni);
+      setConvertResult(result);
+      await reload();
+    } catch (error) {
+      setConvertError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const testConvertedLink = (uri: string) => {
+    setVlessTestInput(uri);
+    setVlessTestResult(null);
+    setVlessTestError('');
+    setConvertResult(null);
+    setConvertTarget(null);
+    setVlessTestOpen(true);
   };
 
   const applyPreset = (p: (typeof PRESETS)[number]) => {
@@ -287,6 +333,17 @@ export function InboundsTab({
                     <Activity className="h-3.5 w-3.5" />
                     Test & Logs
                   </button>
+                  {inb.protocol === 'vless' && inb.security === 'none' && (
+                    <button
+                      type="button"
+                      onClick={() => startConvert(inb)}
+                      title="Plain VLESS is rejected by current Xray-core clients — switch this inbound to VLESS+REALITY"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-100 hover:bg-emerald-500/25"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      Enable REALITY
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setAddClientInboundId(inb.id)}
@@ -635,6 +692,103 @@ export function InboundsTab({
             {creatingInbound ? 'Provisioning…' : 'Provision Inbound & Wire to Firefox Account Chain'}
           </button>
         </div>
+      </ModalDialog>
+
+      {/* Enable REALITY Modal */}
+      <ModalDialog
+        open={convertTarget !== null}
+        onClose={closeConvert}
+        title={`Enable REALITY · ${convertTarget?.remark ?? ''}`}
+        subtitle="Fix a plain-VLESS inbound that current Xray-core clients refuse to use"
+        maxWidthClass="max-w-2xl"
+      >
+        {convertResult ? (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-start gap-3 rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-4">
+              <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-300" />
+              <div>
+                <div className="text-sm font-bold text-emerald-200">
+                  REALITY enabled on port {convertResult.inbound.port} ({convertResult.inbound.transport.toUpperCase()})
+                </div>
+                <div className="mt-1 text-[11px] leading-relaxed text-emerald-100/80">
+                  Xray was reloaded with the new config. The old client link no longer works —
+                  copy the new link below into v2rayNG. The REALITY private key stays on this server and is never shown here.
+                </div>
+                {convertResult.transportChanged && (
+                  <div className="mt-2 rounded-lg border border-amber-400/25 bg-amber-500/10 px-2 py-1.5 text-amber-100">
+                    Transport auto-switched {convertResult.transportChanged.from.toUpperCase()} → {convertResult.transportChanged.to.toUpperCase()} (REALITY does not run over {convertResult.transportChanged.from.toUpperCase()}).
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {convertResult.links.map((link) => (
+              <div key={link.subId} className="rounded-xl border border-white/10 bg-black/40 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-white">{link.email}</div>
+                  <div className="flex gap-2">
+                    {link.uri && (
+                      <>
+                        <button type="button" onClick={() => copyText(link.uri!, 'client link')} className="rounded-lg border border-white/15 px-2.5 py-1.5 text-slate-200 hover:bg-white/10">Copy</button>
+                        <button type="button" onClick={() => testConvertedLink(link.uri!)} className="rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1.5 text-cyan-100 hover:bg-cyan-500/20">Test this link</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {link.uri && (
+                  <div className="mt-2 break-all rounded-lg border border-white/8 bg-black/50 p-2 font-mono text-[10px] leading-snug text-slate-400">{link.uri}</div>
+                )}
+              </div>
+            ))}
+
+            <div className="flex justify-end">
+              <button type="button" onClick={closeConvert} className="rounded-xl border border-white/12 px-4 py-2 text-slate-200 hover:bg-white/10">Done</button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4 text-xs">
+            <p className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-3 py-2 leading-relaxed text-amber-100">
+              <span className="font-semibold">Why this is needed:</span> this inbound uses plain VLESS, which current
+              Xray-core clients (v2rayNG ≥ core 26.7.11) refuse to send to a public IP — “vless without TLS or other
+              encryption is prohibited”. Enabling REALITY makes the inbound indistinguishable from an ordinary
+              TLS website again.
+            </p>
+            <ul className="list-inside list-disc space-y-1 text-slate-300">
+              <li>A fresh X25519 keypair is generated on this server; the private key never leaves it.</li>
+              <li>All existing clients keep their UUID, email and subscription ID — but <span className="font-semibold text-white">their share links change</span> and the old ones stop working.</li>
+              <li><span className="font-semibold text-white">WebSocket / HTTPUpgrade switch to XHTTP automatically</span> (REALITY only runs over RAW, XHTTP and gRPC). TCP/RAW, XHTTP and gRPC keep their transport.</li>
+              <li>SNI / dest below must be a real site the server can reach for camouflage (TLS 1.3 + HTTP/2, not a redirect).</li>
+            </ul>
+            <div>
+              <label className="mb-1 block text-slate-300">SNI / camouflage site (dest)</label>
+              <input
+                type="text"
+                value={convertSni}
+                onChange={(e) => setConvertSni(e.target.value)}
+                spellCheck={false}
+                className="w-full rounded-xl border border-white/12 bg-black/40 px-3 py-2 font-mono-tabular text-white outline-none focus:border-emerald-400/40"
+              />
+              <p className="mt-1 text-[10px] leading-snug text-slate-500">Clients will present this name in the TLS handshake; failed handshakes are proxied to it. Use a large redirect-free site (www.microsoft.com, www.cloudflare.com…).</p>
+            </div>
+            {convertError && (
+              <p className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-2 leading-relaxed text-rose-200">
+                Conversion failed: {convertError}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button type="button" onClick={closeConvert} disabled={converting} className="rounded-xl border border-white/12 px-4 py-2 text-slate-200 hover:bg-white/10 disabled:opacity-50">Cancel</button>
+              <button
+                type="button"
+                onClick={() => void runConvert()}
+                disabled={converting || !convertSni.trim()}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 py-2 font-semibold text-white disabled:cursor-wait disabled:opacity-60"
+              >
+                <Lock className="h-4 w-4" />
+                {converting ? 'Enabling REALITY…' : 'Enable REALITY'}
+              </button>
+            </div>
+          </div>
+        )}
       </ModalDialog>
 
       {/* Test VLESS Config Modal */}

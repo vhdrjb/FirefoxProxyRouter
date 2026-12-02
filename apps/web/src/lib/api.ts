@@ -60,6 +60,25 @@ export interface InboundDiagnosticsResult {
   reason?: string;
 }
 
+export interface ConvertInboundToRealityResult {
+  ok: boolean;
+  inbound: {
+    id: number;
+    remark: string;
+    listen: string;
+    port: number;
+    transport: string;
+    security: string;
+    sni: string;
+    path: string;
+    realityPublicKey: string;
+    realityShortId: string;
+    realityDest: string;
+  };
+  transportChanged: { from: string; to: string } | null;
+  links: Array<{ email: string; subId: string; uri: string | null }>;
+}
+
 export interface VlessConfigTestStep {
   id: string;
   label: string;
@@ -381,6 +400,13 @@ class PanelApiClient {
     return this.request('/api/diagnostics/vless-config', {
       method: 'POST',
       body: JSON.stringify(target ? { uri, target } : { uri }),
+    });
+  }
+
+  async convertInboundToReality(id: number, sni?: string): Promise<ConvertInboundToRealityResult> {
+    return this.request(`/api/inbounds/${id}/convert-to-reality`, {
+      method: 'POST',
+      body: JSON.stringify(sni?.trim() ? { sni: sni.trim() } : {}),
     });
   }
 
