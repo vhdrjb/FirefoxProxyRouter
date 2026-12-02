@@ -30,6 +30,17 @@ describe('parseRealityKeygenOutput', () => {
     expect(parsed.publicKey).toBe('APublicKeyValue1234567890abcdefghijkl1=');
   });
 
+  it('parses the Xray-core >= 26 `Password (PublicKey):` output exactly as seen on Xray 26.11.9', () => {
+    // Real output captured from the v2rayNG/Xray 26.11.9 keygen (throwaway pair, never deployed).
+    const output =
+      'PrivateKey: SBwp-SjyIrrluxO-ppgzgVs3uHkpjbIlEPxglCuEin0\n' +
+      'Password (PublicKey): z0tBRRhQQj_wcOYB_jvRb1M-p_Hq78Hcjev4atuyPhM\n' +
+      'Hash32: sZgDy1gPHMP5E3n76t-G__db1XPN3y9iyvEIXzjuIQU\n';
+    const parsed = parseRealityKeygenOutput(output);
+    expect(parsed.privateKey).toBe('SBwp-SjyIrrluxO-ppgzgVs3uHkpjbIlEPxglCuEin0');
+    expect(parsed.publicKey).toBe('z0tBRRhQQj_wcOYB_jvRb1M-p_Hq78Hcjev4atuyPhM');
+  });
+
   it('parses legacy `PrivateKey:` style output', () => {
     const parsed = parseRealityKeygenOutput('PrivateKey: APrivateKeyValue1234567890abcdefghijkl=\nPublicKey: APublicKeyValue1234567890abcdefghijkl1=\n');
     expect(parsed.privateKey).toContain('APrivateKeyValue');

@@ -396,6 +396,14 @@ class PanelApiClient {
     return this.request(`/api/inbounds/${id}/diagnostics`);
   }
 
+  async getNewX25519Cert(): Promise<{ privateKey: string; publicKey: string; source: string }> {
+    return this.request('/api/server/getNewX25519Cert');
+  }
+
+  async getNewUUID(): Promise<{ uuid: string }> {
+    return this.request('/api/server/getNewUUID');
+  }
+
   async testVlessConfig(uri: string, target?: string): Promise<VlessConfigTestResult> {
     return this.request('/api/diagnostics/vless-config', {
       method: 'POST',
@@ -410,7 +418,12 @@ class PanelApiClient {
     });
   }
 
-  async createInbound(payload: Record<string, unknown>): Promise<{ ok: boolean; inbound: V2RayInbound }> {
+  async createInbound(
+    payload: Record<string, unknown>,
+  ): Promise<{
+    ok: boolean;
+    inbound: Omit<V2RayInbound, 'rawSettingsJson' | 'rawStreamSettingsJson' | 'rawSniffingJson'>;
+  }> {
     return this.request('/api/inbounds', {
       method: 'POST',
       body: JSON.stringify(payload),

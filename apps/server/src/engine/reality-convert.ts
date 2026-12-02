@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { StreamTransport, V2RayInbound } from '@foxrouter/shared';
+import { parseXrayKeyPairOutput } from './xui-create.js';
 
 /**
  * Converts a plain-VLESS (`security=none`) inbound into a VLESS+REALITY inbound.
@@ -16,14 +17,16 @@ export interface RealityKeypair {
   publicKey: string;
 }
 
-/** Parses the output of `xray x25519` (both `Private key:` and legacy `PrivateKey:` formats). */
+/**
+ * Parses the output of `xray x25519` — port of 3x-ui's parseXrayKeyPairOutput
+ * (colon-split over the first two lines), with a scoped regex fallback for
+ * exotic layouts. Known formats:
+ *   PrivateKey: <key>\nPassword (PublicKey): <key>\nHash32: <key>     (Xray-core ≥ 26.x)
+ *   Private key: <key>\nPublic key: <key>                              (older)
+ *   PrivateKey: <key>\nPublicKey: <key>                                (legacy)
+ */
 export function parseRealityKeygenOutput(stdout: string): RealityKeypair {
-  const privateMatch = /private\s*(?:key)?\s*[:=]?\s*([A-Za-z0-9_+/-]{32,}={0,2})/i.exec(stdout);
-  const publicMatch = /public\s*(?:key)?\s*[:=]?\s*([A-Za-z0-9_+/-]{32,}={0,2})/i.exec(stdout);
-  if (!privateMatch || !publicMatch) {
-    throw new Error(`Could not parse the Xray keypair output: ${stdout.trim().slice(0, 200) || '(empty)'}`);
-  }
-  return { privateKey: privateMatch[1]!, publicKey: publicMatch[1]! };
+  return parseXrayKeyPairOutput(stdout);
 }
 
 export function generateRealityKeypair(xrayBinary: string): Promise<RealityKeypair> {
@@ -136,11 +139,24 @@ export function buildRealityConversion(input: RealityConversionInput): RealityCo
       security: 'reality',
       ...transportSettings,
       realitySettings: {
+        show: false,
+        xver: 0,
+        target: dest,
         dest,
         serverNames: [sni],
         privateKey: keypair.privateKey,
+        minClientVer: '',
+        maxClientVer: '',
+        maxTimediff: 0,
         shortIds: [shortId],
-        settings: { publicKey: keypair.publicKey, fingerprint: 'firefox' },
+        mldsa65Seed: '',
+        settings: {
+          publicKey: keypair.publicKey,
+          fingerprint: 'firefox',
+          serverName: '',
+          spiderX: '/',
+          mldsa65Verify: '',
+        },
       },
     },
     null,
