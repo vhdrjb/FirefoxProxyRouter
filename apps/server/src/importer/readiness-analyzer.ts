@@ -8,7 +8,7 @@ import {
 } from '@foxrouter/shared';
 import type { ParsedXuiDatabase } from './xui-sqlite-parser.js';
 
-const RESERVED_SYSTEM_PORTS = new Set([22, 2053, 3000, 10810, 10820]);
+const RESERVED_SYSTEM_PORTS = new Set([22, 2053, 3000, 10085, 10810, 10820]);
 
 function summarizePreservedKeys(inbound: V2RayInbound): string {
   const parts: string[] = [`${inbound.clients.length} client UUID/secret(s)`];
@@ -60,6 +60,25 @@ export function buildMigrationReadinessPreview(params: {
     totalPreservedTrafficBytes += inb.upBytes + inb.downBytes;
     for (const c of inb.clients) {
       totalPreservedTrafficBytes += c.upBytes + c.downBytes;
+    }
+
+    if (inb.protocol === 'wireguard' || inb.protocol === 'amneziawg') {
+      warnings.push(
+        `Inbound "${inb.remark}" uses ${inb.protocol.toUpperCase()}, which is not imported because this installation remains TUN-free.`,
+      );
+    }
+    if (inb.protocol === 'mtproto') {
+      warnings.push(
+        `Inbound "${inb.remark}" uses MTProto, which cannot be imported until a native MTProxy runtime is installed.`,
+      );
+    }
+    if (
+      ['hysteria', 'tuic', 'mixed'].includes(inb.protocol) &&
+      inb.clients.some((client) => client.totalBytes > 0)
+    ) {
+      warnings.push(
+        `Inbound "${inb.remark}" has sing-box clients with byte quotas; this build lacks sing-box per-user traffic stats, so the inbound cannot be imported with quotas enabled.`,
+      );
     }
 
     const hasPortConflict = occupiedPorts.has(inb.port);

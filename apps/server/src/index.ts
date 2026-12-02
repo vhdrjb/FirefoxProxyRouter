@@ -11,9 +11,12 @@ import {
   FirefoxCoreBridgeOptions,
 } from './bridges/firefox-core.bridge.js';
 import {
+  InboundEngineBridge,
   ThreeXUiBridge,
   ThreeXUiBridgeOptions,
 } from './bridges/threexui.bridge.js';
+import { NativeEngineBridge, type NativeEngineBridgeOptions } from './bridges/native-engine.bridge.js';
+import { LocalNativeEngineRuntime } from './engine/local-native-runtime.js';
 import {
   CloudflareApiOptions,
   CloudflareApiService,
@@ -38,6 +41,7 @@ import { registerSubscriptionRoutes } from './routes/subscription.routes.js';
 export interface CreateServerOptions extends InitDatabaseOptions {
   coreOptions?: FirefoxCoreBridgeOptions;
   threeXUiOptions?: ThreeXUiBridgeOptions;
+  nativeEngineOptions?: Partial<Omit<NativeEngineBridgeOptions, 'dataDir' | 'runtime'>>;
   cloudflareOptions?: CloudflareApiOptions;
   enableBackgroundLoops?: boolean;
 }
@@ -47,7 +51,7 @@ export interface ServerInstance {
   dbContext: DatabaseContext;
   settingsRepo: SettingsRepository;
   coreBridge: FirefoxCoreBridge;
-  threeXUiBridge: ThreeXUiBridge;
+  threeXUiBridge: InboundEngineBridge;
   wiseSwitcher: WiseSwitcherSupervisor;
   telemetry: TelemetryCollector;
   migrationExecutor: XuiMigrationExecutor;
@@ -64,7 +68,18 @@ export async function createServer(
   const settingsRepo = new SettingsRepository(dbContext);
 
   const coreBridge = new FirefoxCoreBridge(options.coreOptions);
-  const threeXUiBridge = new ThreeXUiBridge(options.threeXUiOptions);
+  const useLegacy3xUi =
+    process.env.NODE_ENV === 'test' ||
+    options.threeXUiOptions !== undefined ||
+    process.env.FOXROUTER_INBOUND_ENGINE === '3x-ui';
+  const threeXUiBridge: InboundEngineBridge = useLegacy3xUi
+    ? new ThreeXUiBridge(options.threeXUiOptions)
+    : new NativeEngineBridge({
+        dataDir: dbContext.dataDir,
+        ...options.nativeEngineOptions,
+        runtime: new LocalNativeEngineRuntime({ dataDir: dbContext.dataDir }),
+        simulationMode: false,
+      });
   const wiseSwitcher = new WiseSwitcherSupervisor(dbContext, settingsRepo, coreBridge);
   const telemetry = new TelemetryCollector(
     dbContext,
@@ -179,6 +194,9 @@ export async function createServer(
 
   const startLoops = options.enableBackgroundLoops ?? process.env.NODE_ENV !== 'test';
   if (startLoops) {
+    threeXUiBridge.start?.().catch(() => {
+      // The panel remains manageable if an engine cannot start; runtime health is reported separately.
+    });
     coreBridge
       .updateNetworkBypass(settingsRepo.getNetworkBypassConfig())
       .catch(() => {
@@ -198,6 +216,7 @@ export async function createServer(
     if (stopDemoWave) stopDemoWave();
     wiseSwitcher.stop();
     telemetry.stop();
+    await threeXUiBridge.close?.();
     dbContext.close();
   });
 
@@ -218,10 +237,13 @@ export async function createServer(
 
 export * from './bridges/firefox-core.bridge.js';
 export * from './bridges/threexui.bridge.js';
+export * from './bridges/native-engine.bridge.js';
 export * from './cloudflare/cloudflare-api.service.js';
 export * from './cloudflare/cloudflare-dns.service.js';
 export * from './engine/wise-switcher.js';
 export * from './engine/xray-routing-compiler.js';
+export * from './engine/xray-config-compiler.js';
+export * from './engine/protocol-engines.js';
 export * from './engine/telemetry.js';
 export * from './importer/xui-sqlite-parser.js';
 export * from './importer/readiness-analyzer.js';

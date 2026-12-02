@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import type { ThreeXUiBridge } from '../bridges/threexui.bridge.js';
+import type { InboundEngineBridge } from '../bridges/threexui.bridge.js';
 import type { DatabaseContext } from '../db/index.js';
 import { cloudflareSettings, systemSettings } from '../db/schema.js';
 import {
@@ -11,7 +11,7 @@ import {
 
 export interface SubscriptionRouteDeps {
   dbContext: DatabaseContext;
-  threeXUiBridge: ThreeXUiBridge;
+  threeXUiBridge: InboundEngineBridge;
 }
 
 function escapeHtml(text: string): string {

@@ -15,7 +15,7 @@ import {
 } from '@foxrouter/shared';
 import { z } from 'zod';
 import type { FirefoxCoreBridge } from '../bridges/firefox-core.bridge.js';
-import type { CreateInboundInput, ThreeXUiBridge } from '../bridges/threexui.bridge.js';
+import type { CreateInboundInput, InboundEngineBridge } from '../bridges/threexui.bridge.js';
 import type { DatabaseContext, SettingsRepository } from '../db/index.js';
 import {
   adminSessions,
@@ -42,7 +42,7 @@ export interface PanelApiDeps {
   dbContext: DatabaseContext;
   settingsRepo: SettingsRepository;
   coreBridge: FirefoxCoreBridge;
-  threeXUiBridge: ThreeXUiBridge;
+  threeXUiBridge: InboundEngineBridge;
   wiseSwitcher: WiseSwitcherSupervisor;
   telemetry: TelemetryCollector;
 }
@@ -662,6 +662,7 @@ export async function registerPanelApiRoutes(
         .parse(req.body);
 
       const client = await threeXUiBridge.addClient(Number(req.params.id), body);
+      await syncXrayRoutingNow();
       return { ok: true, client };
     },
   );
@@ -671,6 +672,7 @@ export async function registerPanelApiRoutes(
     { preHandler: requireAdmin },
     async (req) => {
       await threeXUiBridge.deleteClient(Number(req.params.id), req.params.clientId);
+      await syncXrayRoutingNow();
       return { ok: true };
     },
   );

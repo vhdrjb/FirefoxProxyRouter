@@ -42,6 +42,7 @@ export interface CompiledXrayTemplate {
       {
         statsUserUplink: boolean;
         statsUserDownlink: boolean;
+        statsUserOnline: boolean;
       }
     >;
     system: {
@@ -269,6 +270,7 @@ export function compileXrayRoutingTemplate(params: {
         '0': {
           statsUserUplink: true,
           statsUserDownlink: true,
+          statsUserOnline: true,
         },
       },
       system: {

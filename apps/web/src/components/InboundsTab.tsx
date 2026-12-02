@@ -57,15 +57,6 @@ const PRESETS = [
     security: 'tls' as StreamSecurity,
     path: '/',
   },
-  {
-    name: 'Userspace Tunnel · AmneziaWG',
-    remark: 'UDP-AmneziaWG',
-    port: 51820,
-    protocol: 'amneziawg' as V2RayProtocol,
-    transport: 'raw' as StreamTransport,
-    security: 'none' as StreamSecurity,
-    path: '/',
-  },
 ];
 
 export function InboundsTab({
@@ -150,7 +141,7 @@ export function InboundsTab({
         ],
       });
       setCreateOpen(false);
-      onNotify('success', `Created ${protocol.toUpperCase()} inbound "${remark}" & synced Xray`);
+      onNotify('success', `Created ${protocol.toUpperCase()} inbound "${remark}" & synced its native engine`);
       await reload();
     } catch (err) {
       onNotify(
@@ -167,10 +158,10 @@ export function InboundsTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-white">
-            3x-ui Multi-Protocol V2Ray Inbounds ({inbounds.length})
+            Native Multi-Protocol Inbounds ({inbounds.length})
           </h2>
           <p className="text-xs text-slate-400">
-            Supports VLESS, VMess, Trojan, Shadowsocks-2022, Hysteria2, TUIC v5, WireGuard, AmneziaWG &amp; MTProto — all wired to Firefox Exit Pools
+            Xray: VLESS, VMess, Trojan, Shadowsocks, HTTP, tunnel · sing-box: Hysteria2, TUIC, mixed · MTProto is not installed
           </p>
         </div>
 
@@ -180,7 +171,7 @@ export function InboundsTab({
           className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 to-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-orange-500/20 hover:brightness-110"
         >
           <Plus className="h-4 w-4" />
-          New V2Ray Inbound
+          New Native Inbound
         </button>
       </div>
 
@@ -364,9 +355,10 @@ export function InboundsTab({
                   'shadowsocks',
                   'hysteria',
                   'tuic',
-                  'wireguard',
-                  'amneziawg',
                   'mtproto',
+                  'mixed',
+                  'http',
+                  'tunnel',
                 ].map((pr) => (
                   <option key={pr} value={pr}>
                     {pr.toUpperCase()}
@@ -385,6 +377,17 @@ export function InboundsTab({
               />
             </div>
           </div>
+
+          {['hysteria', 'tuic', 'mixed'].includes(protocol) && (
+            <p className="rounded-lg border border-amber-400/25 bg-amber-400/5 px-3 py-2 text-xs text-amber-200">
+              This protocol runs on sing-box. Expiry is enforced, but this bundled sing-box build does not report per-client traffic, so clients with byte quotas are rejected and live user traffic/online stats are unavailable.
+            </p>
+          )}
+          {protocol === 'mtproto' && (
+            <p className="rounded-lg border border-red-400/25 bg-red-400/5 px-3 py-2 text-xs text-red-200">
+              MTProto is not yet supported by a native runtime; creation will be rejected until one is installed.
+            </p>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>

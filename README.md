@@ -2,7 +2,7 @@
 
 # 🦊 FirefoxProxyRouter (`FoxRouter Aurora`)
 
-**Turn multiple 50 GiB Mozilla Firefox VPN accounts into a zero-drop, high-speed Ubuntu VPS Proxy Router — powered by a 100% TUN-free Go Core, full `3x-ui` V2Ray multi-protocol engine, zero-reconfig `x-ui.db` SQLite migration, and direct DNS-only domain access to the VPS public IP.**
+**Turn multiple 50 GiB Mozilla Firefox VPN accounts into a high-speed Ubuntu VPS Proxy Router — powered by a TUN-free Go core, native Xray and sing-box inbound engines, `x-ui.db` migration tooling, and direct DNS-only access to the VPS. FoxRouter does not require the 3x-ui service/API.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-orange.svg)](./LICENSE)
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20LTS-E95420?logo=ubuntu&logoColor=white)](./deploy/install.sh)
@@ -31,7 +31,7 @@ Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy
 
 - 🔒 **Zero-TUN Host Route Safety (`packages/firefox-core`)** — Custom static Go daemon (`CGO_ENABLED=0`, `cap_drop: ["ALL"]`, unprivileged `UID 10001`) with **100% of TUN, netlink, WFP, and OS-routing code stripped out**. Listens strictly on authenticated loopback SOCKS5/HTTP ports (`127.0.0.1:10810..10899`), mathematically guaranteeing your Ubuntu SSH and incoming V2Ray sockets are never hijacked.
 - 🔄 **Zero-Drop Wise Account Switcher** — Chain `N` × 50 GiB Firefox accounts (`10 accounts = 500 GiB/mo`). By default, hot-swaps upstream Fastly `UpdateToken` credentials only when an account reaches its quota; proactive soft-threshold rotation is optional, and stream switching is designed to avoid dropping active TCP/UDP streams.
-- 📦 **Drop-In `3x-ui` (`x-ui.db`) Zero-Reconfig Migration** — Upload an existing `/etc/x-ui/x-ui.db` (**v2.x** or **v3.x**) from another server. Preserves every inbound port, protocol, UUID/password, REALITY keypair, `subId`, custom subscription path, `expiryTime`, and byte-exact `up`/`down` traffic counter — **your existing users connect immediately without changing a single client config**.
+- 📦 **Native `x-ui.db` Migration** — Upload an existing `/etc/x-ui/x-ui.db` (**v2.x** or **v3.x**) to import supported inbound and client settings, credentials, subscription IDs, and saved traffic counters. The importer validates runtime support instead of silently dropping protocols. WireGuard/AmneziaWG remain excluded to keep the install TUN-free; MTProto is not yet implemented.
 - 🌐 **Direct DNS Domain Access** — Point DNS-only `A` records directly at the VPS public IPv4. Client links use the real VPS hostname/IP and inbound port; the VPS IP is intentionally public, and no Tunnel, orange-cloud proxy, or stealth layer is used.
 - 🧪 **Live Destination Connection Tester** — Built-in diagnostic probe inside the web panel to test any URL, domain, IP, or `host:port` through any Firefox SOCKS5 pool, inspecting SSRF bogon rules, Xray port routing, TLS 1.3 negotiation, exit IP/country, and hop-by-hop latency.
 - 🎨 **Aurora Real-Time Web Control Center** — React 19 + Tailwind CSS v4 + Framer Motion + Recharts glassmorphic dashboard with live animated packet-flow topology, drag-and-drop account chains, QR codes, and real-time SSE telemetry.
@@ -42,7 +42,7 @@ Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy
 
 ```text
   ┌──────────────────────────────────────────────────────────────────────────────┐
-  │  Client Apps: v2rayNG · Shadowrocket · Streisand · Hiddify · Mihomo · WG     │
+  │  Client Apps: v2rayNG · Shadowrocket · Streisand · Hiddify · Mihomo         │
   └──────────────────────────────────────┬───────────────────────────────────────┘
                                          │
           DNS-only A record -> VPS public IPv4 (no Tunnel / no orange-cloud proxy)
@@ -53,10 +53,10 @@ Running desktop VPN clients on a Linux VPS breaks SSH and hijacks incoming proxy
   └──────────────────────┬───────────────────────┘
                          │
   ┌──────────────────────────────────────────────────────────────────────────────┐
-  │ Headless `3x-ui` + `Xray-core` Multi-Protocol Engine                         │
-  │  ├─ Rule #1: SSRF & Private/Loopback Bogon Guard (`geoip:private` ──► drop)  │
-  │  ├─ Rule #2: Mozilla Allowed TCP (80,443,8080,8443) & UDP ──► Firefox Pool   │
-  │  └─ Rule #3: Non-Web Ports ──► [Strict Block | Direct VPS | WARP / SOCKS5]   │
+  │ FoxRouter Native Inbound Engines: Xray-core + sing-box                      │
+  │  ├─ VLESS / VMess / Trojan / Shadowsocks / HTTP / tunnel -> Xray             │
+  │  ├─ Hysteria2 / TUIC / mixed SOCKS+HTTP -> sing-box                         │
+  │  └─ TUN-free host networking; no 3x-ui service or API                        │
   └──────────────────────────────────────┬───────────────────────────────────────┘
                                          │ 127.0.0.1:10810..1081N (RFC 1929 SOCKS5)
                                          ▼
@@ -101,7 +101,7 @@ sudo bash deploy/install.sh
 sudo bash deploy/install.sh --firewall-profile standard --panel-port 3000 --ssh-port 22
 ```
 
-The installer runs the panel and 3x-ui/Xray on the VPS host network so provisioned inbound ports can be reached directly. The panel itself binds only to loopback, and the bundled Nginx reverse proxy forwards HTTP on port 80 to the private panel port. It preserves SSH port 22 by default; pass your actual SSH port with `--ssh-port` if changed. Open `http://<VPS_PUBLIC_IP>/` or `http://panel.example.com/` after pointing DNS at the VPS. The panel upstream port (3000 by default) is not exposed by the firewall.
+The installer runs FoxRouter and its native Xray/sing-box processes on the VPS host network so provisioned inbound ports can be reached directly; the 3x-ui service/API is not installed. The panel itself binds only to loopback, and the bundled Nginx reverse proxy forwards HTTP on port 80 to the private panel port. It preserves SSH port 22 by default; pass your actual SSH port with `--ssh-port` if changed. Open `http://<VPS_PUBLIC_IP>/` or `http://panel.example.com/` after pointing DNS at the VPS. The panel upstream port (3000 by default) is not exposed by the firewall.
 
 ### Point a domain directly at the VPS
 
@@ -153,7 +153,7 @@ It removes **containers** (`foxrouter-panel`, `foxrouter-nginx`, `foxrouter-fire
 | :--- | :--- |
 | `-y` / `--yes` | Skip the `delete` confirmation prompt (automation / cloud-init) |
 | `--dry-run` | Print every command that would run; change nothing |
-| `--keep-volumes` | Preserve accounts, `x-ui.db` and certificates |
+| `--keep-volumes` | Preserve FoxRouter panel state and Firefox Core account data (plus any leftover legacy volumes) |
 | `--keep-images` | Preserve Docker images |
 | `--keep-ufw` | Leave firewall rules alone |
 | `--install-dir <dir>` / `--ssh-port <port>` | Customize paths and the preserved SSH port |
@@ -189,7 +189,7 @@ Any account that is mid-sign-in — `starting`, `email_code`, `totp`, `unblock_c
 
 ## 📦 Zero-Reconfig `3x-ui` (`x-ui.db`) Migration
 
-Moving from an existing `3x-ui` server? You **never** need to issue new links or subscriptions to your users:
+Moving from an existing `3x-ui` server? Export `/etc/x-ui/x-ui.db` from the old VPS and upload it to FoxRouter. The database importer works without running 3x-ui on the new server. Only protocols accepted by the installed native engines are migrated; unsupported entries are flagged rather than skipped.
 
 1. Download `/etc/x-ui/x-ui.db` from your old VPS (`v2.x` embedded JSON schema and `v3.x` normalized `client_records` / `client_inbounds` schemas are both auto-detected).
 2. Open **3x-ui DB Migration** in the FoxRouter Web Panel and upload `x-ui.db`.
@@ -198,7 +198,9 @@ Moving from an existing `3x-ui` server? You **never** need to issue new links or
    - Missing TLS certificate path mapper (e.g. `/root/cert/...`) and port collision detector.
    - Inbound ports and direct connection requirements.
 4. Select **Smart Merge** or **1:1 Clean Mirror**, choose your target Firefox Pool, and click **Execute Zero-Reconfig Import** (an automatic rollback snapshot is created before applying).
-5. Point DNS-only A records to the VPS public IP. Existing client profiles retain their inbound settings; direct links use the configured public host and port.
+5. Point DNS-only A records to the VPS public IP. Supported client profiles retain their imported credentials and ports; certificate paths may need remapping to files on the new host.
+
+**Current native-runtime limits:** WireGuard and AmneziaWG are intentionally not offered (no TUN/NET_ADMIN). MTProto is not implemented. Xray user traffic counters and live online state are collected from Xray's loopback-only local API; Xray per-client quotas are enforced from those counters, and expiry is enforced by removing expired users from the generated config. The current upstream sing-box binary does not include per-user V2Ray stats, so per-client byte quotas are rejected and live per-user usage/online statistics are not yet available for sing-box inbounds (Hysteria2, TUIC, mixed).
 
 ---
 

@@ -13,7 +13,7 @@ import {
   VpsSystemHealth,
 } from '@foxrouter/shared';
 import type { FirefoxCoreBridge } from '../bridges/firefox-core.bridge.js';
-import type { ThreeXUiBridge } from '../bridges/threexui.bridge.js';
+import type { InboundEngineBridge } from '../bridges/threexui.bridge.js';
 import type { DatabaseContext } from '../db/index.js';
 import {
   switchEvents,
@@ -52,7 +52,7 @@ export class TelemetryCollector extends EventEmitter {
   constructor(
     private readonly dbContext: DatabaseContext,
     private readonly coreBridge: FirefoxCoreBridge,
-    private readonly threeXUiBridge: ThreeXUiBridge,
+    private readonly threeXUiBridge: InboundEngineBridge,
     private readonly wiseSwitcher: WiseSwitcherSupervisor,
   ) {
     super();
@@ -90,6 +90,7 @@ export class TelemetryCollector extends EventEmitter {
    * and Ubuntu host metrics; updates 5m & 1h SQLite rollups; broadcasts SSE frame.
    */
   async sampleOnce(now = new Date()): Promise<LiveTelemetryFrame> {
+    await this.threeXUiBridge.collectClientTraffic?.();
     const [coreStatus, accounts, inbounds, onlineEmails] = await Promise.all([
       this.coreBridge.getStatus(),
       this.wiseSwitcher.getMergedAccounts(),

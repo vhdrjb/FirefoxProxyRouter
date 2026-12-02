@@ -7,7 +7,7 @@ import {
   V2RayInbound,
   XuiMigrationPreview,
 } from '@foxrouter/shared';
-import type { ThreeXUiBridge } from '../bridges/threexui.bridge.js';
+import type { InboundEngineBridge } from '../bridges/threexui.bridge.js';
 import type { DatabaseContext, SettingsRepository } from '../db/index.js';
 import { migrationRuns, proxyPools, systemSettings } from '../db/schema.js';
 import { compileXrayRoutingTemplate } from '../engine/xray-routing-compiler.js';
@@ -42,7 +42,7 @@ export interface MigrationExecutionResult {
  * Coordinates two-step Zero-Reconfig `x-ui.db` SQLite migrations:
  * 1. `previewUpload`: parses SQLite buffer in sandboxed read-only mode & caches preview.
  * 2. `executeMigration`: writes timestamped rollback snapshot, applies TLS cert remappings,
- *    provisions inbounds + exact client UUIDs/keys/traffic/expiry into 3x-ui, preserves
+ *    provisions supported inbounds + exact client UUIDs/keys/traffic/expiry into native engines, preserves
  *    custom `subPath`, and rewires all Xray egress to the Firefox Account Chain.
  */
 export class XuiMigrationExecutor {
@@ -51,7 +51,7 @@ export class XuiMigrationExecutor {
   constructor(
     private readonly dbContext: DatabaseContext,
     private readonly settingsRepo: SettingsRepository,
-    private readonly threeXUiBridge: ThreeXUiBridge,
+    private readonly threeXUiBridge: InboundEngineBridge,
   ) {}
 
   async previewUpload(
@@ -98,6 +98,12 @@ export class XuiMigrationExecutor {
     const toImport = parsed.inbounds.filter((i) => selectedSet.has(i.id));
     if (toImport.length === 0) {
       throw new Error('No matching inbounds selected for migration');
+    }
+    // Fail before snapshot or mutation if the selected source protocol has no
+    // native runtime in this build. This keeps migrations all-or-nothing.
+    for (const inbound of toImport) {
+      this.threeXUiBridge.validateInbound?.(inbound);
+      this.threeXUiBridge.validateInboundProtocol?.(inbound.protocol);
     }
 
     // 1. Save automatic rollback snapshot of existing 3x-ui state before any mutation!
