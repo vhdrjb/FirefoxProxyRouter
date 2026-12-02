@@ -39,9 +39,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "${XRAY_SHA256}  /tmp/xray.zip" | sha256sum -c - \
     && echo "${SINGBOX_SHA256}  /tmp/sing-box.tar.gz" | sha256sum -c - \
     && unzip -p /tmp/xray.zip xray > /usr/local/bin/xray \
+    && unzip -p /tmp/xray.zip geoip.dat > /usr/local/bin/geoip.dat \
+    && unzip -p /tmp/xray.zip geosite.dat > /usr/local/bin/geosite.dat \
+    && test -s /usr/local/bin/geoip.dat \
+    && test -s /usr/local/bin/geosite.dat \
+    && chmod 0755 /usr/local/bin/xray \
+    && chmod 0644 /usr/local/bin/geoip.dat /usr/local/bin/geosite.dat \
     && tar -xzf /tmp/sing-box.tar.gz -C /tmp \
     && install -m 0755 "/tmp/sing-box-${SINGBOX_VERSION}-linux-${SINGBOX_ARCH}/sing-box" /usr/local/bin/sing-box \
-    && chmod 0755 /usr/local/bin/xray \
     && rm -rf /tmp/xray.zip /tmp/sing-box.tar.gz \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10002 foxpanel \
