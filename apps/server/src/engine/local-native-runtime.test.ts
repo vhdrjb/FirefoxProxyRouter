@@ -13,6 +13,7 @@ function writeFakeEngine(filePath: string): void {
       `if (args[0] === 'api' && args[1] === 'statsgetallonlineusers') { console.log(JSON.stringify({users:['client@example.test']})); process.exit(0); }\n` +
       `const configPath = args.at(-1);\n` +
       `if (!configPath || fs.readFileSync(configPath, 'utf8').includes('reject-config')) process.exit(2);\n` +
+      `if (args.includes('-test') && !configPath.endsWith('.json')) { console.error('could not infer config format from extension'); process.exit(2); }\n` +
       `if (args.includes('-test') || args[0] === 'check') process.exit(0);\n` +
       `process.on('SIGTERM', () => process.exit(0));\n` +
       `setInterval(() => {}, 1000);\n`,

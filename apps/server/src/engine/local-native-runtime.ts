@@ -140,7 +140,9 @@ export class LocalNativeEngineRuntime implements NativeEngineRuntime {
 
   private stageConfig(kind: RuntimeKind, content: string): string {
     const finalPath = this.configPath(kind);
-    const tempPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`;
+    // Both engines infer config format from the file extension. Keep staged JSON files
+    // suffixed with .json so validation works before they are atomically renamed.
+    const tempPath = `${finalPath}.${process.pid}.${Date.now()}.json`;
     fs.writeFileSync(tempPath, content, { mode: 0o600, flag: 'wx' });
     fs.chmodSync(tempPath, 0o600);
     return tempPath;

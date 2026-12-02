@@ -616,11 +616,30 @@ export async function registerPanelApiRoutes(
     };
   });
 
-  app.post('/api/inbounds', { preHandler: requireAdmin }, async (req) => {
+  app.post('/api/inbounds', { preHandler: requireAdmin }, async (req, reply) => {
     const input = req.body as CreateInboundInput;
-    const created = await threeXUiBridge.addInbound(input);
-    await syncXrayRoutingNow();
-    return { ok: true, inbound: created };
+    let createdId: number | null = null;
+    try {
+      const created = await threeXUiBridge.addInbound(input);
+      createdId = created.id;
+      await syncXrayRoutingNow();
+      return { ok: true, inbound: created };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      req.log.error(
+        { err: error, inboundPort: input.port, inboundProtocol: input.protocol },
+        'inbound create or native-engine sync failed',
+      );
+      if (createdId !== null) {
+        try {
+          await threeXUiBridge.deleteInbound(createdId);
+          await syncXrayRoutingNow();
+        } catch (rollbackError) {
+          req.log.error({ err: rollbackError, inboundId: createdId }, 'failed to roll back inbound after engine sync failure');
+        }
+      }
+      return reply.code(500).send({ error: message });
+    }
   });
 
   app.put<{ Params: { id: string } }>(
