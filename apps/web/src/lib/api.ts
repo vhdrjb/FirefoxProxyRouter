@@ -60,6 +60,38 @@ export interface InboundDiagnosticsResult {
   reason?: string;
 }
 
+export interface VlessConfigTestStep {
+  id: string;
+  label: string;
+  status: 'ok' | 'fail' | 'skip' | 'info';
+  detail: string;
+  durationMs: number;
+}
+
+export interface VlessConfigTestResult {
+  ok: boolean;
+  checkedAt: string;
+  durationMs: number;
+  target: string;
+  dialAddress: string;
+  parseError: string | null;
+  parsed: {
+    endpointHost: string;
+    port: number;
+    transport: string;
+    security: string;
+    path: string;
+    hostHeader: string;
+    mode: string;
+    sni: string;
+    clientEmail: string;
+    clientFlow: string;
+    normalizations: string[];
+    warnings: string[];
+  } | null;
+  steps: VlessConfigTestStep[];
+}
+
 class PanelApiClient {
   private token: string | null = localStorage.getItem('foxrouter_token');
 
@@ -345,6 +377,13 @@ class PanelApiClient {
     return this.request(`/api/inbounds/${id}/diagnostics`);
   }
 
+  async testVlessConfig(uri: string, target?: string): Promise<VlessConfigTestResult> {
+    return this.request('/api/diagnostics/vless-config', {
+      method: 'POST',
+      body: JSON.stringify(target ? { uri, target } : { uri }),
+    });
+  }
+
   async createInbound(payload: Record<string, unknown>): Promise<{ ok: boolean; inbound: V2RayInbound }> {
     return this.request('/api/inbounds', {
       method: 'POST',
@@ -358,7 +397,7 @@ class PanelApiClient {
 
   async addInboundClient(
     inboundId: number,
-    payload: { email: string; secret?: string; flow?: string; totalBytes?: number; expiryTime?: number },
+    payload: { id?: string; email: string; secret?: string; flow?: string; totalBytes?: number; expiryTime?: number },
   ): Promise<void> {
     await this.request(`/api/inbounds/${inboundId}/clients`, {
       method: 'POST',
