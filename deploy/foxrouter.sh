@@ -252,7 +252,6 @@ cmd_backup() {
   docker run --rm \
     -v firefox-proxy-router_panel_data:/data/panel:ro \
     -v firefox-proxy-router_firefox_core_data:/data/firefox:ro \
-    -v firefox-proxy-router_xui_db:/data/xui:ro \
     -v /root:/backup \
     alpine:3.21 tar -czf "/backup/$(basename "$out")" -C /data .
   chmod 600 "$out"

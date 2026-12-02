@@ -4,7 +4,7 @@
 #
 # Combines:
 #  - Custom TUN-Free Go Firefox Core (127.0.0.1:10810..1081N, uTLS + Wise-Switching)
-#  - Headless 3x-ui Multi-Protocol V2Ray Engine + Zero-Reconfig x-ui.db Importer
+#  - Native Xray/sing-box inbound engines + x-ui.db importer (no 3x-ui service)
 #  - Direct DNS A-record support and VPS public-IP access
 #  - Direct Public IP / Domain Mode (`standard`) + `foxrouter` Management CLI
 #
@@ -163,13 +163,11 @@ render_env_file() {
   local admin_pass
   local internal_token
   local socks_pass
-  local xui_pass
 
   master_key="$(gen_hex 32)"
   admin_pass="$(gen_hex 10)"
   internal_token="$(gen_hex 24)"
   socks_pass="$(gen_hex 18)"
-  xui_pass="$(gen_hex 16)"
 
   cat <<EOF
 FOXROUTER_BIND_HOST=${bind_host}
@@ -181,8 +179,6 @@ FOXROUTER_ADMIN_USER=admin
 FOXROUTER_ADMIN_PASSWORD=${admin_pass}
 FOXROUTER_INTERNAL_TOKEN=${internal_token}
 FOXROUTER_SOCKS_PASSWORD=${socks_pass}
-THREEXUI_USERNAME=admin
-THREEXUI_PASSWORD=${xui_pass}
 EOF
 }
 

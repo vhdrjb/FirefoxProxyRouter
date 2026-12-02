@@ -1,6 +1,6 @@
 import { FIREFOX_DEFAULT_QUOTA_BYTES } from '@foxrouter/shared';
 import type { FirefoxCoreBridge } from '../bridges/firefox-core.bridge.js';
-import type { ThreeXUiBridge } from '../bridges/threexui.bridge.js';
+import type { InboundEngineBridge } from '../bridges/threexui.bridge.js';
 import type { CloudflareDnsService } from '../cloudflare/cloudflare-dns.service.js';
 import type { TelemetryCollector } from './telemetry.js';
 import type { WiseSwitcherSupervisor } from './wise-switcher.js';
@@ -13,7 +13,7 @@ const GIB = 1024 * 1024 * 1024;
  */
 export async function seedInteractiveDemoEnvironment(deps: {
   coreBridge: FirefoxCoreBridge;
-  threeXUiBridge: ThreeXUiBridge;
+  threeXUiBridge: InboundEngineBridge;
   wiseSwitcher: WiseSwitcherSupervisor;
   telemetry: TelemetryCollector;
   cloudflareDnsService: CloudflareDnsService;

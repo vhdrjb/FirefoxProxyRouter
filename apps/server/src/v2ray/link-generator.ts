@@ -203,7 +203,7 @@ function buildSingleLink(
     }
 
     case 'shadowsocks': {
-      const method = String(rawSettings.method ?? '2022-blake3-aes-128-gcm');
+      const method = String(rawSettings.method ?? 'aes-256-gcm');
       const serverPassword = typeof rawSettings.password === 'string' ? rawSettings.password : '';
       const combinedPassword =
         method.startsWith('2022-') && serverPassword && serverPassword !== client.secret
@@ -249,6 +249,26 @@ function buildSingleLink(
         label,
         protocol: 'tuic',
         uri: `tuic://${uuid}:${pass}@${urlHost}:${ep.connectPort}?${params.toString()}#${tagFragment}`,
+      };
+    }
+
+    case 'http': {
+      const username = encodeURIComponent(client.email);
+      const password = encodeURIComponent(client.secret);
+      return {
+        label,
+        protocol: 'http',
+        uri: `http://${username}:${password}@${urlHost}:${ep.connectPort}#${tagFragment}`,
+      };
+    }
+
+    case 'mixed': {
+      const username = encodeURIComponent(client.email);
+      const password = encodeURIComponent(client.secret);
+      return {
+        label,
+        protocol: 'mixed',
+        uri: `socks5://${username}:${password}@${urlHost}:${ep.connectPort}#${tagFragment}`,
       };
     }
 

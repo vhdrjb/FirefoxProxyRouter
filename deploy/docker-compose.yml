@@ -3,7 +3,7 @@
 # Architecture & Host-Safety Invariants:
 #  1. `firefox-core` runs with `cap_drop: ["ALL"]`, `no-new-privileges:true`, and ZERO /dev/net/tun
 #     devices — mathematically guaranteeing host Ubuntu SSH & incoming V2Ray sockets are NEVER hijacked.
-#  2. The panel, `firefox-core`, and `xui-engine` use host networking so Xray inbounds listen
+#  2. The panel and `firefox-core` use host networking so native Xray/sing-box inbounds listen
 #     directly on the VPS; SOCKS/API dependencies remain loopback-only and UFW controls ingress.
 
 name: firefox-proxy-router
@@ -19,6 +19,8 @@ services:
     network_mode: host
     security_opt:
       - no-new-privileges:true
+    cap_add:
+      - NET_BIND_SERVICE
     environment:
       NODE_ENV: production
       # Keep the app port private on loopback; Nginx serves the panel on standard HTTP port 80.
@@ -31,9 +33,6 @@ services:
       FOXROUTER_CORE_URL: http://127.0.0.1:10820
       FOXROUTER_INTERNAL_TOKEN: ${FOXROUTER_INTERNAL_TOKEN}
       FOXROUTER_SOCKS_PASSWORD: ${FOXROUTER_SOCKS_PASSWORD}
-      THREEXUI_API_URL: http://127.0.0.1:2053
-      THREEXUI_USERNAME: ${THREEXUI_USERNAME:-admin}
-      THREEXUI_PASSWORD: ${THREEXUI_PASSWORD}
       FOXROUTER_PUBLIC_HOST: ${FOXROUTER_PUBLIC_HOST:-}
     volumes:
       - panel_data:/var/lib/foxrouter-panel
@@ -83,22 +82,6 @@ services:
       - "-default-socks-listen"
       - "127.0.0.1:10810"
 
-  xui-engine:
-    image: ghcr.io/mhsanaei/3x-ui:latest
-    container_name: foxrouter-xui-engine
-    restart: unless-stopped
-    network_mode: host
-    depends_on:
-      - foxrouter-panel
-      - firefox-core
-    environment:
-      XRAY_VMESS_AEAD_FORCED: "false"
-    volumes:
-      - xui_db:/etc/x-ui
-      - xui_certs:/root/cert
-
 volumes:
   panel_data:
   firefox_core_data:
-  xui_db:
-  xui_certs:

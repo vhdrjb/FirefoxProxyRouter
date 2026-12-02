@@ -20,8 +20,29 @@ COPY apps/web/src ./apps/web/src
 RUN npm run build
 
 FROM node:22-bookworm-slim AS runtime
+ARG TARGETARCH=amd64
+ARG XRAY_VERSION=26.11.9
+ARG XRAY_AMD64_SHA256=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+ARG XRAY_ARM64_SHA256=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
+ARG SINGBOX_VERSION=1.13.20
+ARG SINGBOX_AMD64_SHA256=646bc01bf128c32a12eb50d8690e387bba7504da7b1d65c704bd53916e38595a
+ARG SINGBOX_ARM64_SHA256=7f8187b1d1d30258cd4fa70892eaa232649f8f28b294078eeac719579e14cf42
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl tzdata \
+      ca-certificates curl tzdata unzip tar coreutils \
+    && case "${TARGETARCH}" in \
+      amd64) XRAY_ARCH="64"; XRAY_SHA256="${XRAY_AMD64_SHA256}"; SINGBOX_ARCH="amd64"; SINGBOX_SHA256="${SINGBOX_AMD64_SHA256}" ;; \
+      arm64) XRAY_ARCH="arm64-v8a"; XRAY_SHA256="${XRAY_ARM64_SHA256}"; SINGBOX_ARCH="arm64"; SINGBOX_SHA256="${SINGBOX_ARM64_SHA256}" ;; \
+      *) echo "Unsupported target architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VERSION}/Xray-linux-${XRAY_ARCH}.zip" -o /tmp/xray.zip \
+    && curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-${SINGBOX_ARCH}.tar.gz" -o /tmp/sing-box.tar.gz \
+    && echo "${XRAY_SHA256}  /tmp/xray.zip" | sha256sum -c - \
+    && echo "${SINGBOX_SHA256}  /tmp/sing-box.tar.gz" | sha256sum -c - \
+    && unzip -p /tmp/xray.zip xray > /usr/local/bin/xray \
+    && tar -xzf /tmp/sing-box.tar.gz -C /tmp \
+    && install -m 0755 "/tmp/sing-box-${SINGBOX_VERSION}-linux-${SINGBOX_ARCH}/sing-box" /usr/local/bin/sing-box \
+    && chmod 0755 /usr/local/bin/xray \
+    && rm -rf /tmp/xray.zip /tmp/sing-box.tar.gz \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10002 foxpanel \
     && useradd -u 10002 -g foxpanel -d /var/lib/foxrouter-panel -m -s /usr/sbin/nologin foxpanel

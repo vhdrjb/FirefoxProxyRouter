@@ -38,13 +38,38 @@ export interface CreateInboundInput {
   clients?: Array<Partial<V2RayClient> & { email: string }>;
 }
 
+/** Stable control-plane contract shared by native engine adapters and test doubles. */
+export interface InboundEngineBridge {
+  readonly simulationMode: boolean;
+  validateInboundProtocol?(protocol: V2RayProtocol): void;
+  validateInbound?(inbound: V2RayInbound): void;
+  start?(): Promise<void>;
+  close?(): Promise<void>;
+  listInbounds(): Promise<V2RayInbound[]>;
+  getInbound(id: number): Promise<V2RayInbound | null>;
+  addInbound(input: CreateInboundInput): Promise<V2RayInbound>;
+  updateInbound(id: number, patch: Partial<Omit<V2RayInbound, 'id'>>): Promise<V2RayInbound>;
+  deleteInbound(id: number): Promise<void>;
+  addClient(inboundId: number, input: Partial<V2RayClient> & { email: string }): Promise<V2RayClient>;
+  updateClient(inboundId: number, clientId: string, patch: Partial<V2RayClient>): Promise<V2RayClient>;
+  deleteClient(inboundId: number, clientId: string): Promise<void>;
+  resetClientTraffic(inboundId: number, email: string): Promise<void>;
+  getOnlineClients(): Promise<string[]>;
+  collectClientTraffic?(): Promise<void>;
+  getXrayTemplate(): Promise<string>;
+  updateXrayTemplate(templateJson: string, restartAfter?: boolean): Promise<void>;
+  restartXray(): Promise<void>;
+  exposeLegacyLoopbackInbounds(): Promise<number>;
+  seedOrReplaceInbound(inbound: V2RayInbound): V2RayInbound;
+}
+
 /**
- * Programmatic controller for headless `3x-ui` (`127.0.0.1:2053`).
+ * Legacy adapter for headless `3x-ui` (`127.0.0.1:2053`).
  * Handles session cookie login/re-login, inbound & client CRUD, Xray template
  * synchronization, and provides a stateful local Dev/Preview adapter when
  * `3x-ui` is not running on the local machine.
  */
-export class ThreeXUiBridge {
+export class ThreeXUiBridge implements InboundEngineBridge {
   private readonly baseUrl: string;
   private readonly username: string;
   private readonly password: string;
