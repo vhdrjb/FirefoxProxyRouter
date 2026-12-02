@@ -11,6 +11,11 @@ import {
   ChevronUp,
   Download,
   Activity,
+  ShieldCheck,
+  CheckCircle2,
+  XCircle,
+  Info,
+  MinusCircle,
 } from 'lucide-react';
 import type { ProxyPool, StreamSecurity, StreamTransport, V2RayProtocol } from '@foxrouter/shared';
 import {
@@ -18,6 +23,7 @@ import {
   type EnrichedV2RayClient,
   type EnrichedV2RayInbound,
   type InboundDiagnosticsResult,
+  type VlessConfigTestResult,
   formatBytes,
 } from '../lib/api.js';
 import { GlassCard, ModalDialog, StatusPill } from './Primitives.js';
@@ -86,6 +92,12 @@ export function InboundsTab({
   const [diagnosticsResult, setDiagnosticsResult] = useState<InboundDiagnosticsResult | null>(null);
   const [diagnosticsError, setDiagnosticsError] = useState('');
   const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
+  const [vlessTestOpen, setVlessTestOpen] = useState(false);
+  const [vlessTestInput, setVlessTestInput] = useState('');
+  const [vlessTestTarget, setVlessTestTarget] = useState('https://api.ipify.org/');
+  const [vlessTestResult, setVlessTestResult] = useState<VlessConfigTestResult | null>(null);
+  const [vlessTestError, setVlessTestError] = useState('');
+  const [vlessTestRunning, setVlessTestRunning] = useState(false);
 
   const [addClientInboundId, setAddClientInboundId] = useState<number | null>(null);
   const [newClientEmail, setNewClientEmail] = useState('');
@@ -132,6 +144,31 @@ export function InboundsTab({
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = `foxrouter-inbound-${diagnosticsInbound.id}-diagnostics.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const runVlessConfigTest = async () => {
+    if (vlessTestRunning || !vlessTestInput.trim()) return;
+    setVlessTestRunning(true);
+    setVlessTestError('');
+    setVlessTestResult(null);
+    try {
+      setVlessTestResult(await api.testVlessConfig(vlessTestInput.trim(), vlessTestTarget.trim() || undefined));
+    } catch (error) {
+      setVlessTestError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setVlessTestRunning(false);
+    }
+  };
+
+  const downloadVlessTestResult = () => {
+    if (!vlessTestResult) return;
+    const blob = new Blob([JSON.stringify(vlessTestResult, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'foxrouter-vless-config-test.json';
     anchor.click();
     URL.revokeObjectURL(url);
   };
@@ -196,14 +233,24 @@ export function InboundsTab({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 to-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-orange-500/20 hover:brightness-110"
-        >
-          <Plus className="h-4 w-4" />
-          New Native Inbound
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setVlessTestOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl border border-cyan-400/30 bg-cyan-500/12 px-4 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/20"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            Test VLESS Config
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 to-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-orange-500/20 hover:brightness-110"
+          >
+            <Plus className="h-4 w-4" />
+            New Native Inbound
+          </button>
+        </div>
       </div>
 
       <div className="space-y-4">
@@ -571,6 +618,14 @@ export function InboundsTab({
 
 
 
+          {protocol === 'vless' && security === 'none' && (
+            <p className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-100">
+              Plain VLESS has no encryption layer — current Xray-core clients (v26.7.11+, e.g. v2rayNG) refuse to use it
+              with a public IP address. Pick REALITY or TLS, or the generated link will fail on the phone with
+              “vless without TLS or other encryption is prohibited”.
+            </p>
+          )}
+
           <button
             type="button"
             onClick={() => void handleCreateInbound()}
@@ -579,6 +634,147 @@ export function InboundsTab({
           >
             {creatingInbound ? 'Provisioning…' : 'Provision Inbound & Wire to Firefox Account Chain'}
           </button>
+        </div>
+      </ModalDialog>
+
+      {/* Test VLESS Config Modal */}
+      <ModalDialog
+        open={vlessTestOpen}
+        onClose={() => setVlessTestOpen(false)}
+        title="Test VLESS Config"
+        subtitle="Paste the exact link you would import into v2rayNG — this runs a local client-style test from the VPS"
+        maxWidthClass="max-w-3xl"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="rounded-lg border border-cyan-400/20 bg-cyan-500/5 px-3 py-2 leading-snug text-cyan-100">
+            Plain VLESS links copied from email or docs often contain <code>&amp;amp;</code> or Markdown links — paste the raw link
+            and the tool will clean those and report what it changed. The test dials the inbound over loopback and pushes an
+            HTTPS request through it, exactly like a client would.
+          </p>
+          <div>
+            <label className="mb-1 block text-slate-300">vless:// link</label>
+            <textarea
+              value={vlessTestInput}
+              onChange={(e) => setVlessTestInput(e.target.value)}
+              rows={4}
+              spellCheck={false}
+              placeholder="vless://571f827d-…@87.107.2.137:24090?type=xhttp&encryption=none&security=none&path=%2Fxhttp-stealth&host=example.com&mode=auto#name"
+              className="w-full rounded-xl border border-white/12 bg-black/40 px-3 py-2 font-mono text-[11px] leading-snug text-white outline-none focus:border-cyan-400/40"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-slate-300">Connectivity check target (advanced)</label>
+            <input
+              type="text"
+              value={vlessTestTarget}
+              onChange={(e) => setVlessTestTarget(e.target.value)}
+              className="w-full rounded-xl border border-white/12 bg-black/40 px-3 py-2 font-mono-tabular text-white outline-none focus:border-cyan-400/40"
+            />
+            <p className="mt-1 text-[10px] text-slate-500">Public https URL fetched through the tunnel — defaults to api.ipify.org, which also reports the exit IP.</p>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-[10px] leading-snug text-slate-500">Runs entirely on this VPS. Credentials never leave it.</p>
+            <button
+              type="button"
+              onClick={() => void runVlessConfigTest()}
+              disabled={vlessTestRunning || !vlessTestInput.trim()}
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-600 px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {vlessTestRunning ? (
+                <span className="inline-flex items-center gap-2"><Activity className="h-4 w-4 animate-spin" />Testing…</span>
+              ) : (
+                <span className="inline-flex items-center gap-2"><ShieldCheck className="h-4 w-4" />Run local test</span>
+              )}
+            </button>
+          </div>
+
+          {vlessTestError && (
+            <p className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-rose-200">
+              Test request failed: {vlessTestError}
+            </p>
+          )}
+
+          {vlessTestResult && (
+            <div className="space-y-3">
+              <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${vlessTestResult.ok ? 'border-emerald-400/30 bg-emerald-500/10' : 'border-rose-400/30 bg-rose-500/10'}`}>
+                <div className="flex items-center gap-2">
+                  {vlessTestResult.ok ? (
+                    <CheckCircle2 className="h-5 w-5 text-emerald-300" />
+                  ) : (
+                    <XCircle className="h-5 w-5 text-rose-300" />
+                  )}
+                  <div>
+                    <div className={`text-sm font-bold ${vlessTestResult.ok ? 'text-emerald-200' : 'text-rose-200'}`}>
+                      {vlessTestResult.ok ? 'This link works from this VPS' : 'This link has a problem'}
+                    </div>
+                    <div className="text-[10px] text-slate-400">Finished in {vlessTestResult.durationMs} ms · checked {new Date(vlessTestResult.checkedAt).toLocaleString()}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={downloadVlessTestResult}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                >
+                  <Download className="h-3.5 w-3.5" />JSON
+                </button>
+              </div>
+
+              {vlessTestResult.parsed && (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[
+                    ['Transport', vlessTestResult.parsed.transport.toUpperCase()],
+                    ['Security', vlessTestResult.parsed.security.toUpperCase()],
+                    ['Endpoint', `${vlessTestResult.parsed.endpointHost}:${vlessTestResult.parsed.port}`],
+                    ['Path', vlessTestResult.parsed.path],
+                    ['Host header', vlessTestResult.parsed.hostHeader || '—'],
+                    ['SNI', vlessTestResult.parsed.sni || '—'],
+                    ['Mode', vlessTestResult.parsed.mode],
+                    ['Client email', vlessTestResult.parsed.clientEmail],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-lg border border-white/10 bg-black/30 p-2">
+                      <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
+                      <div className="mt-0.5 truncate font-mono-tabular text-slate-100" title={value}>{value}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {vlessTestResult.parsed && vlessTestResult.parsed.normalizations.length > 0 && (
+                <div className="rounded-lg border border-amber-400/20 bg-amber-500/5 px-3 py-2">
+                  <div className="font-semibold text-amber-200">Cleaned copy artefacts from the pasted text</div>
+                  <ul className="mt-1 list-inside list-disc text-amber-100/90">
+                    {vlessTestResult.parsed.normalizations.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                </div>
+              )}
+              {vlessTestResult.parsed && vlessTestResult.parsed.warnings.length > 0 && (
+                <div className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-2">
+                  <div className="font-semibold text-rose-200">Why this may not work</div>
+                  <ul className="mt-1 list-inside list-disc text-rose-100/90">
+                    {vlessTestResult.parsed.warnings.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                </div>
+              )}
+
+              <div className="overflow-hidden rounded-xl border border-white/10">
+                {vlessTestResult.steps.map((step) => (
+                  <div key={step.id} className="flex items-start gap-2.5 border-b border-white/8 bg-black/30 px-3 py-2 last:border-0">
+                    {step.status === 'ok' && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />}
+                    {step.status === 'fail' && <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />}
+                    {step.status === 'skip' && <MinusCircle className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />}
+                    {step.status === 'info' && <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-100">{step.label}</span>
+                        {step.durationMs > 0 && <span className="text-[10px] text-slate-500">{step.durationMs} ms</span>}
+                      </div>
+                      <div className="mt-0.5 break-words font-mono text-[11px] leading-snug text-slate-400">{step.detail}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </ModalDialog>
 

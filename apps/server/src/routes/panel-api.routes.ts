@@ -27,6 +27,7 @@ import {
 import type { TelemetryCollector } from '../engine/telemetry.js';
 import type { WiseSwitcherSupervisor } from '../engine/wise-switcher.js';
 import { executeConnectionProbe } from '../engine/connection-tester.js';
+import { testVlessShareUri } from '../engine/vless-config-tester.js';
 import { compileXrayRoutingTemplate } from '../engine/xray-routing-compiler.js';
 import {
   decryptSecret,
@@ -647,6 +648,25 @@ export async function registerPanelApiRoutes(
     },
   );
 
+  app.post('/api/diagnostics/vless-config', { preHandler: requireAdmin }, async (req, reply) => {
+    const body = z
+      .object({
+        uri: z.string().min(8).max(8192),
+        target: z.string().max(512).optional(),
+      })
+      .parse(req.body);
+    try {
+      return await testVlessShareUri({
+        uri: body.uri,
+        target: body.target,
+        xrayBinary: process.env.XRAY_BIN ?? '/usr/local/bin/xray',
+      });
+    } catch (error) {
+      req.log.error({ err: error }, 'VLESS config test failed unexpectedly');
+      return reply.code(500).send({ error: 'The VLESS config test failed unexpectedly. See server logs.' });
+    }
+  });
+
   app.post('/api/inbounds', { preHandler: requireAdmin }, async (req, reply) => {
     const input = req.body as CreateInboundInput;
     let createdId: number | null = null;
@@ -702,6 +722,7 @@ export async function registerPanelApiRoutes(
     async (req) => {
       const body = z
         .object({
+          id: z.string().min(1).optional(),
           email: z.string().min(1),
           secret: z.string().optional(),
           flow: z.string().optional(),
