@@ -7,7 +7,11 @@ import type {
   V2RayProtocol,
 } from '@foxrouter/shared';
 import { V2RayInboundSchema } from '@foxrouter/shared';
-import type { CreateInboundInput, InboundEngineBridge } from './threexui.bridge.js';
+import type {
+  CreateInboundInput,
+  InboundDiagnosticsResult,
+  InboundEngineBridge,
+} from './threexui.bridge.js';
 import { NativeEngineStore } from '../engine/native-engine-store.js';
 import { engineForProtocol, partitionInboundsByEngine, type ProtocolEngineId } from '../engine/protocol-engines.js';
 import { compileSingBoxRuntimeConfig, type SingBoxRuntimeConfig } from '../engine/singbox-config-compiler.js';
@@ -31,6 +35,11 @@ export interface NativeEngineRuntime {
   restart(configs: NativeEngineConfigs): Promise<void>;
   stop(): Promise<void>;
   getOnlineClients(): Promise<string[]>;
+  diagnose?(engine: 'xray' | 'sing-box', listen: string, port: number, transport: StreamTransport): Promise<{
+    processRunning: boolean;
+    probe: InboundDiagnosticsResult['probe'];
+    logs: string;
+  }>;
   getClientTrafficDeltas?(): Promise<ClientTrafficDelta[]>;
 }
 
@@ -86,6 +95,58 @@ export class NativeEngineBridge implements InboundEngineBridge {
 
   async getInbound(id: number): Promise<V2RayInbound | null> {
     return this.store.getInbound(id);
+  }
+
+  async diagnoseInbound(id: number): Promise<InboundDiagnosticsResult | null> {
+    const inbound = await this.getInbound(id);
+    if (!inbound) return null;
+    const engine = engineForProtocol(inbound.protocol);
+    if (engine !== 'xray' && engine !== 'sing-box') {
+      return {
+        available: false,
+        inboundId: id,
+        engine,
+        checkedAt: new Date().toISOString(),
+        processRunning: null,
+        probe: {
+          supported: false,
+          kind: 'none',
+          endpoint: null,
+          ok: null,
+          error: null,
+          note: 'This protocol does not have a supported native runtime to probe.',
+        },
+        logs: '',
+        reason: 'No native runtime is assigned to this protocol.',
+      };
+    }
+    if (this.simulationMode || !this.runtime?.diagnose) {
+      return {
+        available: false,
+        inboundId: id,
+        engine,
+        checkedAt: new Date().toISOString(),
+        processRunning: null,
+        probe: {
+          supported: false,
+          kind: 'none',
+          endpoint: null,
+          ok: null,
+          error: null,
+          note: 'Runtime diagnostics are unavailable in this mode.',
+        },
+        logs: '',
+        reason: 'Native runtime diagnostics are unavailable.',
+      };
+    }
+    const result = await this.runtime.diagnose(engine, inbound.listen, inbound.port, inbound.transport);
+    return {
+      available: true,
+      inboundId: id,
+      engine,
+      checkedAt: new Date().toISOString(),
+      ...result,
+    };
   }
 
   async addInbound(input: CreateInboundInput): Promise<V2RayInbound> {

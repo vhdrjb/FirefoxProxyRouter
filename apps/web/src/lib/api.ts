@@ -42,6 +42,24 @@ export interface LogEntry {
   message: string;
 }
 
+export interface InboundDiagnosticsResult {
+  available: boolean;
+  inboundId: number;
+  engine: string;
+  checkedAt: string;
+  processRunning: boolean | null;
+  probe: {
+    supported: boolean;
+    kind: 'tcp' | 'none';
+    endpoint: string | null;
+    ok: boolean | null;
+    error: string | null;
+    note: string;
+  };
+  logs: string;
+  reason?: string;
+}
+
 class PanelApiClient {
   private token: string | null = localStorage.getItem('foxrouter_token');
 
@@ -321,6 +339,10 @@ class PanelApiClient {
     nonWebPortPolicy: NonWebPortPolicy;
   }> {
     return this.request('/api/inbounds');
+  }
+
+  async diagnoseInbound(id: number): Promise<InboundDiagnosticsResult> {
+    return this.request(`/api/inbounds/${id}/diagnostics`);
   }
 
   async createInbound(payload: Record<string, unknown>): Promise<{ ok: boolean; inbound: V2RayInbound }> {

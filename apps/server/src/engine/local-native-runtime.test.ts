@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { LocalNativeEngineRuntime } from './local-native-runtime.js';
 
@@ -15,6 +16,7 @@ function writeFakeEngine(filePath: string): void {
       `if (!configPath || fs.readFileSync(configPath, 'utf8').includes('reject-config')) process.exit(2);\n` +
       `if (args.includes('-test') && !configPath.endsWith('.json')) { console.error('could not infer config format from extension'); process.exit(2); }\n` +
       `if (args.includes('-test') || args[0] === 'check') process.exit(0);\n` +
+      `console.log('fake engine ready');\n` +
       `process.on('SIGTERM', () => process.exit(0));\n` +
       `setInterval(() => {}, 1000);\n`,
     { mode: 0o755 },
@@ -49,6 +51,19 @@ describe('LocalNativeEngineRuntime', () => {
     expect(await runtime.getClientTrafficDeltas()).toEqual([
       { email: 'client@example.test', upBytes: 12, downBytes: 34 },
     ]);
+
+    const localListener = createServer((socket) => socket.end());
+    await new Promise<void>((resolve) => localListener.listen(0, '127.0.0.1', resolve));
+    const address = localListener.address();
+    if (!address || typeof address === 'string') throw new Error('Expected an IPv4 test listener');
+    const diagnostics = await runtime.diagnose('xray', '0.0.0.0', address.port, 'xhttp');
+    expect(diagnostics.processRunning).toBe(true);
+    expect(diagnostics.probe).toMatchObject({ supported: true, kind: 'tcp', ok: true, endpoint: `127.0.0.1:${address.port}` });
+    expect(diagnostics.logs).toContain('fake engine ready');
+    const udpDiagnostics = await runtime.diagnose('sing-box', '0.0.0.0', address.port, 'quic');
+    expect(udpDiagnostics.probe).toMatchObject({ supported: false, ok: null });
+    await new Promise<void>((resolve, reject) => localListener.close((error) => error ? reject(error) : resolve()));
+
     await expect(runtime.apply(configs(true), true)).rejects.toThrow('sing-box rejected its generated config');
     await runtime.stop();
 

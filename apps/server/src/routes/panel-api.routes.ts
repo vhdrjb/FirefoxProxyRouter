@@ -616,6 +616,37 @@ export async function registerPanelApiRoutes(
     };
   });
 
+  app.get<{ Params: { id: string } }>(
+    '/api/inbounds/:id/diagnostics',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      const inboundId = Number(req.params.id);
+      if (!Number.isInteger(inboundId) || inboundId < 1) {
+        return reply.code(400).send({ error: 'Invalid inbound id' });
+      }
+      const inbound = await threeXUiBridge.getInbound(inboundId);
+      if (!inbound) return reply.code(404).send({ error: 'Inbound not found' });
+      const result = await threeXUiBridge.diagnoseInbound?.(inboundId);
+      return result ?? {
+        available: false,
+        inboundId,
+        engine: 'legacy',
+        checkedAt: new Date().toISOString(),
+        processRunning: null,
+        probe: {
+          supported: false,
+          kind: 'none',
+          endpoint: null,
+          ok: null,
+          error: null,
+          note: 'The selected legacy engine does not expose local listener diagnostics.',
+        },
+        logs: 'No native engine logs are available through FoxRouter for the selected engine.',
+        reason: 'Local diagnostics are only supported by the native engine runtime.',
+      };
+    },
+  );
+
   app.post('/api/inbounds', { preHandler: requireAdmin }, async (req, reply) => {
     const input = req.body as CreateInboundInput;
     let createdId: number | null = null;
