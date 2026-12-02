@@ -15,6 +15,24 @@ export interface ThreeXUiBridgeOptions {
   simulationMode?: boolean;
 }
 
+export interface InboundDiagnosticsResult {
+  available: boolean;
+  inboundId: number;
+  engine: string;
+  checkedAt: string;
+  processRunning: boolean | null;
+  probe: {
+    supported: boolean;
+    kind: 'tcp' | 'none';
+    endpoint: string | null;
+    ok: boolean | null;
+    error: string | null;
+    note: string;
+  };
+  logs: string;
+  reason?: string;
+}
+
 export interface CreateInboundInput {
   remark: string;
   listen?: string;
@@ -47,6 +65,7 @@ export interface InboundEngineBridge {
   close?(): Promise<void>;
   listInbounds(): Promise<V2RayInbound[]>;
   getInbound(id: number): Promise<V2RayInbound | null>;
+  diagnoseInbound?(id: number): Promise<InboundDiagnosticsResult | null>;
   addInbound(input: CreateInboundInput): Promise<V2RayInbound>;
   updateInbound(id: number, patch: Partial<Omit<V2RayInbound, 'id'>>): Promise<V2RayInbound>;
   deleteInbound(id: number): Promise<void>;

@@ -1,10 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createConnection } from 'node:net';
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ClientTrafficDelta, NativeEngineConfigs, NativeEngineRuntime } from '../bridges/native-engine.bridge.js';
+import type { StreamTransport } from '@foxrouter/shared';
 
 const execFileAsync = promisify(execFile);
+const MAX_ENGINE_LOG_BYTES = 1024 * 1024;
+const MAX_ENGINE_LOG_TAIL_BYTES = 64 * 1024;
 
 export interface LocalNativeRuntimeOptions {
   dataDir: string;
@@ -92,6 +96,113 @@ export class LocalNativeEngineRuntime implements NativeEngineRuntime {
     }
   }
 
+  async diagnose(
+    kind: RuntimeKind,
+    listen: string,
+    port: number,
+    transport: StreamTransport,
+  ): Promise<{
+    processRunning: boolean;
+    probe: {
+      supported: boolean;
+      kind: 'tcp' | 'none';
+      endpoint: string | null;
+      ok: boolean | null;
+      error: string | null;
+      note: string;
+    };
+    logs: string;
+  }> {
+    const child = this.children.get(kind);
+    const processRunning = Boolean(child && child.exitCode === null && child.signalCode === null);
+    const isUdpTransport = transport === 'quic' || transport === 'kcp';
+    let probe: {
+      supported: boolean;
+      kind: 'tcp' | 'none';
+      endpoint: string | null;
+      ok: boolean | null;
+      error: string | null;
+      note: string;
+    };
+
+    if (isUdpTransport) {
+      probe = {
+        supported: false,
+        kind: 'none',
+        endpoint: null,
+        ok: null,
+        error: null,
+        note: `${transport.toUpperCase()} uses UDP; this local TCP probe does not test UDP handshakes.`,
+      };
+    } else {
+      const probeHost = listen === '0.0.0.0' ? '127.0.0.1' : listen === '::' ? '::1' : listen;
+      const endpointHost = probeHost.includes(':') && !probeHost.startsWith('[') ? `[${probeHost}]` : probeHost;
+      const endpoint = `${endpointHost}:${port}`;
+      const result = await this.probeTcp(probeHost, port);
+      probe = {
+        supported: true,
+        kind: 'tcp',
+        endpoint,
+        ok: result.ok,
+        error: result.error,
+        note: 'This checks the listener from inside the VPS only; it cannot verify external routing or provider firewalls.',
+      };
+    }
+
+    return { processRunning, probe, logs: this.readEngineLogs(kind) };
+  }
+
+  private probeTcp(host: string, port: number): Promise<{ ok: boolean; error: string | null }> {
+    return new Promise((resolve) => {
+      const socket = createConnection({ host, port });
+      let settled = false;
+      const finish = (ok: boolean, error: string | null) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve({ ok, error });
+      };
+      socket.setTimeout(1500, () => finish(false, 'Connection timed out'));
+      socket.once('connect', () => finish(true, null));
+      socket.once('error', (error: NodeJS.ErrnoException) =>
+        finish(false, `${error.code ?? 'ERROR'}: ${error.message}`),
+      );
+    });
+  }
+
+  private engineLogPath(kind: RuntimeKind): string {
+    return path.join(this.configDir, `${kind}.log`);
+  }
+
+  private appendEngineLog(kind: RuntimeKind, source: string, value: string | Buffer): void {
+    const text = value.toString().trimEnd();
+    if (!text) return;
+    const entry = `${new Date().toISOString()} [${source}] ${text}\n`;
+    const filePath = this.engineLogPath(kind);
+    try {
+      const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath) : Buffer.alloc(0);
+      const entryBuffer = Buffer.from(entry);
+      const combined = Buffer.concat([existing, entryBuffer]);
+      const trimmed = combined.length > MAX_ENGINE_LOG_BYTES
+        ? combined.subarray(combined.length - MAX_ENGINE_LOG_BYTES)
+        : combined;
+      fs.writeFileSync(filePath, trimmed, { mode: 0o600 });
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // Logging must never interfere with listener lifecycle or configuration sync.
+    }
+  }
+
+  private readEngineLogs(kind: RuntimeKind): string {
+    const filePath = this.engineLogPath(kind);
+    try {
+      const content = fs.readFileSync(filePath);
+      return content.subarray(-MAX_ENGINE_LOG_TAIL_BYTES).toString('utf8').trim() || 'No engine output captured yet.';
+    } catch {
+      return 'No engine output captured yet.';
+    }
+  }
+
   private async applyNow(configs: NativeEngineConfigs, restart: boolean): Promise<void> {
     const xrayConfig = `${JSON.stringify(configs.xray, null, 2)}\n`;
     const singBoxConfig = `${JSON.stringify(configs.singBox, null, 2)}\n`;
@@ -158,22 +269,27 @@ export class LocalNativeEngineRuntime implements NativeEngineRuntime {
       maxBuffer: 1024 * 1024,
     });
     if (result.error) {
+      this.appendEngineLog(kind, 'validation', result.error.message);
       throw new Error(`${kind} config validation could not run: ${result.error.message}`);
     }
     if (result.status !== 0) {
       const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().slice(-3000);
+      this.appendEngineLog(kind, 'validation', detail || `validator exited with status ${result.status}`);
       throw new Error(`${kind} rejected its generated config${detail ? `: ${detail}` : ''}`);
     }
   }
 
   private async startOne(kind: RuntimeKind): Promise<void> {
     const child = spawn(this.binaries[kind], this.runArgs(kind), {
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         PATH: process.env.PATH ?? '/usr/bin:/bin',
         HOME: this.configDir,
       },
     });
+    child.stdout?.on('data', (chunk: Buffer) => this.appendEngineLog(kind, 'stdout', chunk));
+    child.stderr?.on('data', (chunk: Buffer) => this.appendEngineLog(kind, 'stderr', chunk));
+    this.appendEngineLog(kind, 'supervisor', `Starting ${kind} with ${this.runArgs(kind).join(' ')}`);
     this.children.set(kind, child);
     child.once('exit', () => {
       if (this.children.get(kind) === child) this.children.delete(kind);
@@ -197,6 +313,7 @@ export class LocalNativeEngineRuntime implements NativeEngineRuntime {
     });
     if (startupError) {
       this.children.delete(kind);
+      this.appendEngineLog(kind, 'supervisor', startupError);
       throw new Error(startupError);
     }
   }

@@ -10,12 +10,14 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Activity,
 } from 'lucide-react';
 import type { ProxyPool, StreamSecurity, StreamTransport, V2RayProtocol } from '@foxrouter/shared';
 import {
   api,
   type EnrichedV2RayClient,
   type EnrichedV2RayInbound,
+  type InboundDiagnosticsResult,
   formatBytes,
 } from '../lib/api.js';
 import { GlassCard, ModalDialog, StatusPill } from './Primitives.js';
@@ -80,6 +82,10 @@ export function InboundsTab({
   const [realityShortId, setRealityShortId] = useState('a1b2c3d4');
   const [targetPoolId, setTargetPoolId] = useState('pool-default');
   const [creatingInbound, setCreatingInbound] = useState(false);
+  const [diagnosticsInbound, setDiagnosticsInbound] = useState<EnrichedV2RayInbound | null>(null);
+  const [diagnosticsResult, setDiagnosticsResult] = useState<InboundDiagnosticsResult | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState('');
+  const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
 
   const [addClientInboundId, setAddClientInboundId] = useState<number | null>(null);
   const [newClientEmail, setNewClientEmail] = useState('');
@@ -103,6 +109,31 @@ export function InboundsTab({
   const copyText = (txt: string, label: string) => {
     void navigator.clipboard.writeText(txt);
     onNotify('success', `Copied ${label} to clipboard`);
+  };
+
+  const showDiagnostics = async (inbound: EnrichedV2RayInbound) => {
+    setDiagnosticsInbound(inbound);
+    setDiagnosticsResult(null);
+    setDiagnosticsError('');
+    setLoadingDiagnostics(true);
+    try {
+      setDiagnosticsResult(await api.diagnoseInbound(inbound.id));
+    } catch (error) {
+      setDiagnosticsError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoadingDiagnostics(false);
+    }
+  };
+
+  const downloadDiagnostics = () => {
+    if (!diagnosticsResult || !diagnosticsInbound) return;
+    const blob = new Blob([JSON.stringify(diagnosticsResult, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `foxrouter-inbound-${diagnosticsInbound.id}-diagnostics.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
   };
 
   const applyPreset = (p: (typeof PRESETS)[number]) => {
@@ -201,6 +232,14 @@ export function InboundsTab({
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void showDiagnostics(inb)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/20"
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    Test & Logs
+                  </button>
                   <button
                     type="button"
                     onClick={() => setAddClientInboundId(inb.id)}
@@ -302,6 +341,66 @@ export function InboundsTab({
           );
         })}
       </div>
+
+      <ModalDialog
+        open={diagnosticsInbound !== null}
+        onClose={() => {
+          setDiagnosticsInbound(null);
+          setDiagnosticsResult(null);
+          setDiagnosticsError('');
+        }}
+        title={`Inbound diagnostics · ${diagnosticsInbound?.remark ?? ''}`}
+        subtitle="Local listener test and recent native-engine output"
+        maxWidthClass="max-w-3xl"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="rounded-lg border border-cyan-400/20 bg-cyan-500/5 px-3 py-2 text-cyan-100">
+            This test runs on the VPS. It checks whether the listener accepts a local TCP connection; it cannot verify external routing, your provider firewall, or a client handshake.
+          </p>
+          {loadingDiagnostics && <p className="text-slate-300">Running local listener test and collecting logs…</p>}
+          {diagnosticsError && (
+            <p className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-rose-200">
+              Diagnostics request failed: {diagnosticsError}
+            </p>
+          )}
+          {diagnosticsResult && (
+            <>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+                  <div className="text-slate-400">Engine</div>
+                  <div className="mt-1 font-semibold text-white">{diagnosticsResult.engine}</div>
+                </div>
+                <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+                  <div className="text-slate-400">Engine process</div>
+                  <div className={diagnosticsResult.processRunning ? 'mt-1 font-semibold text-emerald-300' : 'mt-1 font-semibold text-rose-300'}>
+                    {diagnosticsResult.processRunning === null ? 'Not available' : diagnosticsResult.processRunning ? 'Running' : 'Not running'}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+                  <div className="text-slate-400">Local listener</div>
+                  <div className={diagnosticsResult.probe.ok === true ? 'mt-1 font-semibold text-emerald-300' : diagnosticsResult.probe.ok === false ? 'mt-1 font-semibold text-rose-300' : 'mt-1 font-semibold text-amber-200'}>
+                    {diagnosticsResult.probe.ok === true ? `Reachable at ${diagnosticsResult.probe.endpoint}` : diagnosticsResult.probe.ok === false ? `Unreachable at ${diagnosticsResult.probe.endpoint}` : 'Probe unavailable'}
+                  </div>
+                </div>
+              </div>
+              <p className="text-slate-300">{diagnosticsResult.probe.note}</p>
+              {diagnosticsResult.probe.error && (
+                <p className="font-mono text-rose-300">Probe error: {diagnosticsResult.probe.error}</p>
+              )}
+              {diagnosticsResult.reason && <p className="text-amber-200">{diagnosticsResult.reason}</p>}
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-white">Recent engine log (bounded local tail)</div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => copyText(diagnosticsResult.logs, 'engine logs')} className="rounded-lg border border-white/12 px-2.5 py-1.5 text-slate-200 hover:bg-white/10">Copy logs</button>
+                  <button type="button" onClick={downloadDiagnostics} className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/25 px-2.5 py-1.5 text-cyan-200 hover:bg-cyan-500/10"><Download className="h-3.5 w-3.5" />Download</button>
+                </div>
+              </div>
+              <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-white/10 bg-black/60 p-3 font-mono text-[11px] text-slate-300">{diagnosticsResult.logs || 'No engine logs captured yet.'}</pre>
+              <div className="text-[11px] text-slate-500">Collected {new Date(diagnosticsResult.checkedAt).toLocaleString()} · logs stay on this VPS unless you download or share them.</div>
+            </>
+          )}
+        </div>
+      </ModalDialog>
 
       {/* Guided Inbound Creator Modal */}
       <ModalDialog
