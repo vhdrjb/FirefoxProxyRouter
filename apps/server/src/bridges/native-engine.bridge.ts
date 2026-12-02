@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type {
   StreamSecurity,
   StreamTransport,
@@ -7,6 +6,20 @@ import type {
   V2RayProtocol,
 } from '@foxrouter/shared';
 import { V2RayInboundSchema } from '@foxrouter/shared';
+import {
+  buildRealitySettings,
+  defaultTlsSettings,
+  fillStreamDefaults,
+  generateUniqueInboundTag,
+  generateX25519KeyPair,
+  inboundTransportBits,
+  randomHexShortId,
+  randomLowerAndNum,
+  normalizeStreamNetworkKey,
+  randomUUIDv4,
+  validateClientEmail,
+  validateClientSubId,
+} from '../engine/xui-create.js';
 import type {
   CreateInboundInput,
   InboundDiagnosticsResult,
@@ -50,6 +63,18 @@ export interface NativeEngineBridgeOptions {
 }
 
 const IMPLEMENTED_ENGINES = new Set<ProtocolEngineId>(['xray', 'sing-box']);
+
+function safeParseJsonLoose(raw: string | undefined | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Native FoxRouter inbound control plane. It owns a private local state file and
@@ -152,15 +177,50 @@ export class NativeEngineBridge implements InboundEngineBridge {
   async addInbound(input: CreateInboundInput): Promise<V2RayInbound> {
     const inbounds = this.store.listInbounds();
     const id = Math.max(0, ...inbounds.map((inbound) => inbound.id)) + 1;
+
+    // --- 3x-ui client creation semantics: unique, valid emails; server-minted
+    // UUIDs and 16-char lowercase subIds (client_crud.go / RandomUtil). ---
+    const knownEmails = new Set<string>();
+    const knownSubIds = new Set<string>();
+    for (const existing of inbounds) {
+      for (const existingClient of existing.clients) {
+        knownEmails.add(existingClient.email);
+        knownSubIds.add(existingClient.subId);
+      }
+    }
+    const freshSubId = (): string => {
+      for (;;) {
+        const candidate = randomLowerAndNum(16);
+        if (!knownSubIds.has(candidate)) {
+          knownSubIds.add(candidate);
+          return candidate;
+        }
+      }
+    };
     const clients: V2RayClient[] = (input.clients ?? []).map((client) => {
-      const clientId = client.id ?? randomUUID();
+      const clientId = client.id ?? randomUUIDv4();
+      const emailError = validateClientEmail(client.email);
+      if (emailError) throw new Error(emailError);
+      if (knownEmails.has(client.email)) {
+        throw new Error(`Duplicate email: ${client.email}`);
+      }
+      knownEmails.add(client.email);
+      const subId = client.subId ?? freshSubId();
+      const subIdError = validateClientSubId(subId);
+      if (subIdError) throw new Error(subIdError);
+      if (client.subId !== undefined) {
+        if (knownSubIds.has(subId)) {
+          throw new Error(`subId already in use: ${subId}`);
+        }
+        knownSubIds.add(subId);
+      }
       return {
         id: clientId,
         inboundId: id,
         email: client.email,
         secret: client.secret ?? clientId,
         flow: client.flow ?? '',
-        subId: client.subId ?? randomUUID().replace(/-/g, '').slice(0, 16),
+        subId,
         tgId: client.tgId ?? '',
         upBytes: client.upBytes ?? 0,
         downBytes: client.downBytes ?? 0,
@@ -172,24 +232,100 @@ export class NativeEngineBridge implements InboundEngineBridge {
         online: false,
       };
     });
+
     const transport: StreamTransport = input.transport ?? 'tcp';
     const security: StreamSecurity = input.security ?? 'none';
+    const path = input.path ?? '/';
+    const sni = input.sni ?? (security === 'reality' ? 'www.microsoft.com' : '');
+    // 3x-ui canonicalizeStreamNetworkKey: transport named under "method" is
+    // rewritten to the panel-canonical "network" key.
+    const rawStreamInput = input.rawStreamSettingsJson
+      ? normalizeStreamNetworkKey(input.rawStreamSettingsJson)
+      : undefined;
+
+    // --- 3x-ui REALITY semantics: a full consistent keypair is generated on
+    // the server when the caller does not supply one; the private key never
+    // leaves the server, share links carry only the public key. ---
+    let realityPublicKey = input.realityPublicKey ?? '';
+    let realityPrivateKey = input.realityPrivateKey ?? '';
+    let realityShortIds = (input.realityShortIds ?? []).filter((value) => value.trim() !== '');
+    if (input.realityShortId && realityShortIds.length === 0) realityShortIds = [input.realityShortId];
+
+    // Public key hint carried by an externally built stream payload (migration path).
+    const providedStream = rawStreamInput ? safeParseJsonLoose(rawStreamInput) : null;
+    if (providedStream && !realityPublicKey) {
+      const rs = (providedStream.realitySettings ?? {}) as Record<string, unknown>;
+      const inner = (rs.settings ?? {}) as Record<string, unknown>;
+      realityPublicKey = String(inner.publicKey ?? rs.publicKey ?? '');
+      const sidList = Array.isArray(rs.shortIds) ? rs.shortIds.map(String).filter(Boolean) : [];
+      if (realityShortIds.length === 0 && sidList[0]) realityShortIds = [sidList[0]];
+    }
+
+    if (security === 'reality' && !providedStream && (!realityPrivateKey || !realityPublicKey)) {
+      const pair = generateX25519KeyPair();
+      realityPrivateKey = pair.privateKey;
+      realityPublicKey = pair.publicKey;
+    }
+    if (security === 'reality' && realityShortIds.length === 0) {
+      realityShortIds = [randomHexShortId(4)];
+    }
+    const realityShortId = realityShortIds[0] ?? '';
+    const realityDest =
+      input.realityDest ?? (security === 'reality' ? `${sni || 'www.microsoft.com'}:443` : '');
+
+    // --- 3x-ui tag semantics: `in-<port>-<tcp|udp|tcpudp>`, deduped with -2…-99. ---
+    const streamForBits = providedStream ?? {
+      network: transport,
+      security,
+    };
+    const settingsForBits = safeParseJsonLoose(input.rawSettingsJson);
+    const bits = inboundTransportBits(input.protocol, streamForBits, settingsForBits);
+    const tagTaken = new Set(inbounds.map((inbound) => inbound.tag));
+    const tag = generateUniqueInboundTag(input.port, bits, (candidate) => tagTaken.has(candidate));
+
+    const defaultStream = fillStreamDefaults({
+      network: transport,
+      security,
+      ...(transport === 'ws' ? { wsSettings: { path } } : {}),
+      ...(transport === 'xhttp' ? { xhttpSettings: { path, mode: 'auto' } } : {}),
+      ...(transport === 'httpupgrade' ? { httpupgradeSettings: { path } } : {}),
+      ...(transport === 'grpc'
+        ? { grpcSettings: { serviceName: input.serviceName || 'grpc' } }
+        : {}),
+      ...(security === 'tls'
+        ? { tlsSettings: { ...defaultTlsSettings(), serverName: sni } }
+        : {}),
+      ...(security === 'reality'
+        ? {
+            realitySettings: buildRealitySettings({
+              sni: sni || 'www.microsoft.com',
+              target: realityDest,
+              shortIds: realityShortIds,
+              privateKey: realityPrivateKey,
+              publicKey: realityPublicKey,
+              fingerprint: input.fingerprint ?? 'chrome',
+              spiderX: input.spiderX ?? '/',
+            }),
+          }
+        : {}),
+    });
+
     const inbound = V2RayInboundSchema.parse({
       id,
       remark: input.remark,
-      tag: `inbound-${input.port}`,
+      tag,
       enable: input.enable ?? true,
       listen: input.listen ?? '0.0.0.0',
       port: input.port,
       protocol: input.protocol,
       transport,
       security,
-      path: input.path ?? '/',
+      path,
       serviceName: input.serviceName ?? '',
-      sni: input.sni ?? '',
-      realityPublicKey: input.realityPublicKey ?? '',
-      realityShortId: input.realityShortId ?? '',
-      realityDest: input.realityDest ?? '',
+      sni,
+      realityPublicKey,
+      realityShortId,
+      realityDest,
       targetPoolId: input.targetPoolId ?? 'pool-default',
       upBytes: 0,
       downBytes: 0,
@@ -197,25 +333,7 @@ export class NativeEngineBridge implements InboundEngineBridge {
       expiryTime: input.expiryTime ?? 0,
       clients,
       rawSettingsJson: input.rawSettingsJson ?? JSON.stringify({ clients: [], decryption: 'none' }),
-      rawStreamSettingsJson:
-        input.rawStreamSettingsJson ??
-        JSON.stringify({
-          network: transport,
-          security,
-          ...(transport === 'ws' ? { wsSettings: { path: input.path ?? '/' } } : {}),
-          ...(transport === 'grpc' ? { grpcSettings: { serviceName: input.serviceName ?? 'grpc' } } : {}),
-          ...(security === 'tls' ? { tlsSettings: { serverName: input.sni ?? '' } } : {}),
-          ...(security === 'reality'
-            ? {
-                realitySettings: {
-                  dest: input.realityDest ?? 'www.microsoft.com:443',
-                  serverNames: input.sni ? [input.sni] : ['www.microsoft.com'],
-                  shortIds: input.realityShortId ? [input.realityShortId] : ['a1b2c3d4'],
-                  settings: { publicKey: input.realityPublicKey ?? '', fingerprint: 'firefox' },
-                },
-              }
-            : {}),
-        }),
+      rawStreamSettingsJson: rawStreamInput ?? JSON.stringify(defaultStream),
       rawSniffingJson:
         input.rawSniffingJson ??
         '{"enabled":true,"destOverride":["http","tls","quic","fakedns"]}',
@@ -250,14 +368,27 @@ export class NativeEngineBridge implements InboundEngineBridge {
   ): Promise<V2RayClient> {
     const inbound = this.store.getInbound(inboundId);
     if (!inbound) throw new Error(`Inbound ${inboundId} not found`);
-    const id = input.id ?? randomUUID();
+
+    // 3x-ui client creation semantics: valid + globally unique email,
+    // server-minted UUID and 16-char lowercase subId.
+    const emailError = validateClientEmail(input.email);
+    if (emailError) throw new Error(emailError);
+    const allInbounds = this.store.listInbounds();
+    for (const existing of allInbounds) {
+      for (const existingClient of existing.clients) {
+        if (existingClient.email === input.email) {
+          throw new Error(`Duplicate email: ${input.email}`);
+        }
+      }
+    }
+    const id = input.id ?? randomUUIDv4();
     const client: V2RayClient = {
       id,
       inboundId,
       email: input.email,
       secret: input.secret ?? id,
       flow: input.flow ?? '',
-      subId: input.subId ?? randomUUID().replace(/-/g, '').slice(0, 16),
+      subId: input.subId ?? this.freshSubIdNotUsed(allInbounds),
       tgId: input.tgId ?? '',
       upBytes: input.upBytes ?? 0,
       downBytes: input.downBytes ?? 0,
@@ -268,8 +399,28 @@ export class NativeEngineBridge implements InboundEngineBridge {
       enable: input.enable ?? true,
       online: false,
     };
+    const subIdError = validateClientSubId(client.subId);
+    if (subIdError) throw new Error(subIdError);
+    for (const existing of allInbounds) {
+      for (const existingClient of existing.clients) {
+        if (existingClient.subId === client.subId) {
+          throw new Error(`subId already in use: ${client.subId}`);
+        }
+      }
+    }
     await this.updateInbound(inboundId, { clients: [...inbound.clients, client] });
     return structuredClone(client);
+  }
+
+  private freshSubIdNotUsed(allInbounds: V2RayInbound[]): string {
+    const used = new Set<string>();
+    for (const existing of allInbounds) {
+      for (const existingClient of existing.clients) used.add(existingClient.subId);
+    }
+    for (;;) {
+      const candidate = randomLowerAndNum(16);
+      if (!used.has(candidate)) return candidate;
+    }
   }
 
   async updateClient(

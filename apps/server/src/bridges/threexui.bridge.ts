@@ -7,6 +7,19 @@ import {
   V2RayInboundSchema,
   V2RayProtocol,
 } from '@foxrouter/shared';
+import {
+  buildRealitySettings,
+  defaultTlsSettings,
+  generateUniqueInboundTag,
+  generateX25519KeyPair,
+  inboundTransportBits,
+  randomHexShortId,
+  normalizeStreamNetworkKey,
+  randomLowerAndNum,
+  randomUUIDv4,
+  validateClientEmail,
+  validateClientSubId,
+} from '../engine/xui-create.js';
 
 export interface ThreeXUiBridgeOptions {
   baseUrl?: string;
@@ -44,7 +57,12 @@ export interface CreateInboundInput {
   serviceName?: string;
   sni?: string;
   realityPublicKey?: string;
+  /** Server-side only; generated on the server when absent (never accepted from the browser flow). */
+  realityPrivateKey?: string;
   realityShortId?: string;
+  realityShortIds?: string[];
+  fingerprint?: string;
+  spiderX?: string;
   realityDest?: string;
   targetPoolId?: string;
   totalBytes?: number;
@@ -142,16 +160,54 @@ export class ThreeXUiBridge implements InboundEngineBridge {
 
   async addInbound(input: CreateInboundInput): Promise<V2RayInbound> {
     const id = this.nextInboundId++;
-    const tag = `inbound-${input.port}`;
+    const transport: StreamTransport = input.transport ?? 'tcp';
+    const security: StreamSecurity = input.security ?? 'none';
+    const path = input.path ?? '/';
+    const sni = input.sni ?? (security === 'reality' ? 'www.microsoft.com' : '');
+    const rawStreamInput = input.rawStreamSettingsJson
+      ? normalizeStreamNetworkKey(input.rawStreamSettingsJson)
+      : undefined;
+
+    // --- 3x-ui client creation semantics: valid + globally unique email,
+    // server-minted UUID and 16-char lowercase subIds. ---
+    const knownEmails = new Set<string>();
+    const knownSubIds = new Set<string>();
+    for (const existing of this.simInbounds.values()) {
+      for (const existingClient of existing.clients) {
+        knownEmails.add(existingClient.email);
+        knownSubIds.add(existingClient.subId);
+      }
+    }
+    const freshSubId = (): string => {
+      for (;;) {
+        const candidate = randomLowerAndNum(16);
+        if (!knownSubIds.has(candidate)) {
+          knownSubIds.add(candidate);
+          return candidate;
+        }
+      }
+    };
     const builtClients: V2RayClient[] = (input.clients ?? []).map((c) => {
-      const clientId = c.id ?? randomUUID();
+      const emailError = validateClientEmail(c.email);
+      if (emailError) throw new Error(emailError);
+      if (knownEmails.has(c.email)) {
+        throw new Error(`Duplicate email: ${c.email}`);
+      }
+      knownEmails.add(c.email);
+      const clientId = c.id ?? randomUUIDv4();
+      const subId = c.subId ?? freshSubId();
+      const subIdError = validateClientSubId(subId);
+      if (subIdError) throw new Error(subIdError);
+      if (c.subId !== undefined && !knownSubIds.has(subId)) {
+        knownSubIds.add(subId);
+      }
       return {
         id: clientId,
         inboundId: id,
         email: c.email,
         secret: c.secret ?? clientId,
         flow: c.flow ?? '',
-        subId: c.subId ?? randomUUID().replace(/-/g, '').slice(0, 16),
+        subId,
         tgId: c.tgId ?? '',
         upBytes: c.upBytes ?? 0,
         downBytes: c.downBytes ?? 0,
@@ -163,6 +219,56 @@ export class ThreeXUiBridge implements InboundEngineBridge {
         online: c.online ?? false,
       };
     });
+
+    // --- 3x-ui REALITY semantics: consistent server-side keypair when absent. ---
+    let realityPublicKey = input.realityPublicKey ?? '';
+    let realityPrivateKey = input.realityPrivateKey ?? '';
+    let realityShortIds = (input.realityShortIds ?? []).filter((value) => value.trim() !== '');
+    if (input.realityShortId && realityShortIds.length === 0) realityShortIds = [input.realityShortId];
+    const providedStream = rawStreamInput
+      ? (() => {
+          try {
+            const parsed: unknown = JSON.parse(rawStreamInput);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : null;
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+    if (providedStream && !realityPublicKey) {
+      const rs = (providedStream.realitySettings ?? {}) as Record<string, unknown>;
+      const inner = (rs.settings ?? {}) as Record<string, unknown>;
+      realityPublicKey = String(inner.publicKey ?? rs.publicKey ?? '');
+      const sidList = Array.isArray(rs.shortIds) ? rs.shortIds.map(String).filter(Boolean) : [];
+      if (realityShortIds.length === 0 && sidList[0]) realityShortIds = [sidList[0]];
+    }
+    if (security === 'reality' && !providedStream && (!realityPrivateKey || !realityPublicKey)) {
+      const pair = generateX25519KeyPair();
+      realityPrivateKey = pair.privateKey;
+      realityPublicKey = pair.publicKey;
+    }
+    if (security === 'reality' && realityShortIds.length === 0) {
+      realityShortIds = [randomHexShortId(4)];
+    }
+    const realityShortId = realityShortIds[0] ?? '';
+    const realityDest =
+      input.realityDest ?? (security === 'reality' ? `${sni || 'www.microsoft.com'}:443` : '');
+
+    const streamForBits = providedStream ?? { network: transport, security };
+    let settingsForBits: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = input.rawSettingsJson ? JSON.parse(input.rawSettingsJson) : {};
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        settingsForBits = parsed as Record<string, unknown>;
+      }
+    } catch {
+      settingsForBits = {};
+    }
+    const bits = inboundTransportBits(input.protocol, streamForBits, settingsForBits);
+    const tagTaken = new Set(Array.from(this.simInbounds.values()).map((inbound) => inbound.tag));
+    const tag = generateUniqueInboundTag(input.port, bits, (candidate) => tagTaken.has(candidate));
 
     const settingsJson =
       input.rawSettingsJson ??
@@ -182,30 +288,32 @@ export class ThreeXUiBridge implements InboundEngineBridge {
       });
 
     const streamSettingsJson =
-      input.rawStreamSettingsJson ??
+      rawStreamInput ??
       JSON.stringify({
-        network: input.transport ?? 'tcp',
-        security: input.security ?? 'none',
-        wsSettings: input.transport === 'ws' ? { path: input.path ?? '/' } : undefined,
-        xhttpSettings: input.transport === 'xhttp' ? { path: input.path ?? '/' } : undefined,
-        httpupgradeSettings:
-          input.transport === 'httpupgrade' ? { path: input.path ?? '/' } : undefined,
-        grpcSettings:
-          input.transport === 'grpc' ? { serviceName: input.serviceName ?? 'grpc' } : undefined,
-        tlsSettings:
-          input.security === 'tls' ? { serverName: input.sni ?? '' } : undefined,
-        realitySettings:
-          input.security === 'reality'
-            ? {
-                dest: input.realityDest ?? 'www.microsoft.com:443',
-                serverNames: input.sni ? [input.sni] : ['www.microsoft.com'],
-                shortIds: input.realityShortId ? [input.realityShortId] : ['a1b2c3d4'],
-                settings: {
-                  publicKey: input.realityPublicKey ?? '',
-                  fingerprint: 'firefox',
-                },
-              }
-            : undefined,
+        network: transport,
+        security,
+        ...(transport === 'ws' ? { wsSettings: { path } } : {}),
+        ...(transport === 'xhttp' ? { xhttpSettings: { path, mode: 'auto' } } : {}),
+        ...(transport === 'httpupgrade' ? { httpupgradeSettings: { path } } : {}),
+        ...(transport === 'grpc'
+          ? { grpcSettings: { serviceName: input.serviceName || 'grpc' } }
+          : {}),
+        ...(security === 'tls'
+          ? { tlsSettings: { ...defaultTlsSettings(), serverName: sni } }
+          : {}),
+        ...(security === 'reality'
+          ? {
+              realitySettings: buildRealitySettings({
+                sni: sni || 'www.microsoft.com',
+                target: realityDest,
+                shortIds: realityShortIds,
+                privateKey: realityPrivateKey,
+                publicKey: realityPublicKey,
+                fingerprint: input.fingerprint ?? 'chrome',
+                spiderX: input.spiderX ?? '/',
+              }),
+            }
+          : {}),
       });
 
     const inbound = V2RayInboundSchema.parse({
@@ -216,14 +324,14 @@ export class ThreeXUiBridge implements InboundEngineBridge {
       listen: input.listen ?? '0.0.0.0',
       port: input.port,
       protocol: input.protocol,
-      transport: input.transport ?? 'tcp',
-      security: input.security ?? 'none',
-      path: input.path ?? '/',
+      transport,
+      security,
+      path,
       serviceName: input.serviceName ?? '',
-      sni: input.sni ?? '',
-      realityPublicKey: input.realityPublicKey ?? '',
-      realityShortId: input.realityShortId ?? '',
-      realityDest: input.realityDest ?? '',
+      sni,
+      realityPublicKey,
+      realityShortId,
+      realityDest,
       targetPoolId: input.targetPoolId ?? 'pool-default',
       upBytes: 0,
       downBytes: 0,
@@ -324,14 +432,44 @@ export class ThreeXUiBridge implements InboundEngineBridge {
     inboundId: number,
     input: Partial<V2RayClient> & { email: string },
   ): Promise<V2RayClient> {
-    const clientId = input.id ?? randomUUID();
+    // 3x-ui client creation semantics: valid email, server-minted UUID and
+    // 16-char lowercase subId.
+    const emailError = validateClientEmail(input.email);
+    if (emailError) throw new Error(emailError);
+    if (this.simulationMode) {
+      for (const existing of this.simInbounds.values()) {
+        for (const existingClient of existing.clients) {
+          if (existingClient.email === input.email) {
+            throw new Error(`Duplicate email: ${input.email}`);
+          }
+        }
+      }
+    }
+    const usedSubIds = new Set<string>();
+    if (this.simulationMode) {
+      for (const existing of this.simInbounds.values()) {
+        for (const existingClient of existing.clients) usedSubIds.add(existingClient.subId);
+      }
+    }
+    const clientId = input.id ?? randomUUIDv4();
+    let subId = input.subId;
+    if (!subId) {
+      do {
+        subId = randomLowerAndNum(16);
+      } while (usedSubIds.has(subId));
+    }
+    const subIdError = validateClientSubId(subId);
+    if (subIdError) throw new Error(subIdError);
+    if (input.subId !== undefined && usedSubIds.has(subId)) {
+      throw new Error(`subId already in use: ${subId}`);
+    }
     const client: V2RayClient = {
       id: clientId,
       inboundId,
       email: input.email,
       secret: input.secret ?? clientId,
       flow: input.flow ?? '',
-      subId: input.subId ?? randomUUID().replace(/-/g, '').slice(0, 16),
+      subId,
       tgId: input.tgId ?? '',
       upBytes: input.upBytes ?? 0,
       downBytes: input.downBytes ?? 0,

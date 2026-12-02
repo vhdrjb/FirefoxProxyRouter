@@ -35,6 +35,7 @@ import {
   isRealityConvertible,
 } from '../engine/reality-convert.js';
 import { compileXrayRoutingTemplate } from '../engine/xray-routing-compiler.js';
+import { clientInputErrorStatus, generateX25519KeyPair, generateX25519KeyPairViaXray, randomUUIDv4 } from '../engine/xui-create.js';
 import {
   decryptSecret,
   encryptSecret,
@@ -680,6 +681,29 @@ export async function registerPanelApiRoutes(
     }
   });
 
+  app.get(
+    '/api/server/getNewX25519Cert',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      // 3x-ui ServerService.GetNewX25519Cert: run `xray x25519` on this host and
+      // parse the two-line output. Fall back to node:crypto (same wire format)
+      // when the binary is missing or its output is unparseable, so REALITY
+      // creation still works on minimal installs.
+      const binary = process.env.XRAY_BIN ?? '/usr/local/bin/xray';
+      try {
+        const pair = await generateX25519KeyPairViaXray(binary);
+        return { ...pair, source: 'xray' };
+      } catch (error) {
+        req.log.warn({ err: error, binary }, 'xray x25519 unavailable; falling back to node:crypto');
+        return { ...generateX25519KeyPair(), source: 'node' };
+      }
+    },
+  );
+
+  app.get('/api/server/getNewUUID', { preHandler: requireAdmin }, async () => {
+    return { uuid: randomUUIDv4() };
+  });
+
   app.post('/api/inbounds', { preHandler: requireAdmin }, async (req, reply) => {
     const input = req.body as CreateInboundInput;
     let createdId: number | null = null;
@@ -687,9 +711,17 @@ export async function registerPanelApiRoutes(
       const created = await threeXUiBridge.addInbound(input);
       createdId = created.id;
       await syncXrayRoutingNow();
-      return { ok: true, inbound: created };
+      // Never ship raw engine settings (they carry the REALITY private key) to the browser.
+      const { rawSettingsJson: _settings, rawStreamSettingsJson: _stream, rawSniffingJson: _sniffing, ...safeCreated } =
+        created;
+      return { ok: true, inbound: safeCreated };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const clientStatus = clientInputErrorStatus(message);
+      if (clientStatus !== null) {
+        // Client validation / duplicate failures are caller errors, not engine failures.
+        return reply.code(clientStatus).send({ error: message });
+      }
       req.log.error(
         { err: error, inboundPort: input.port, inboundProtocol: input.protocol },
         'inbound create or native-engine sync failed',
@@ -733,10 +765,10 @@ export async function registerPanelApiRoutes(
       try {
         keypair = await generateRealityKeypair(process.env.XRAY_BIN ?? '/usr/local/bin/xray');
       } catch (error) {
-        req.log.error({ err: error, inboundId }, 'REALITY keypair generation failed');
-        return reply.code(500).send({
-          error: error instanceof Error ? error.message : 'Could not generate REALITY keys.',
-        });
+        // 3x-ui runs `xray x25519`, but a missing/broken binary must not block the
+        // conversion — node:crypto generates the same wire-format X25519 pair.
+        req.log.warn({ err: error, inboundId }, 'xray x25519 failed; falling back to node:crypto');
+        keypair = generateX25519KeyPair();
       }
 
       const conversion = buildRealityConversion({
@@ -815,7 +847,9 @@ export async function registerPanelApiRoutes(
         req.body as Record<string, unknown>,
       );
       await syncXrayRoutingNow();
-      return { ok: true, inbound: updated };
+      const { rawSettingsJson: _settings, rawStreamSettingsJson: _stream, rawSniffingJson: _sniffing, ...safeUpdated } =
+        updated;
+      return { ok: true, inbound: safeUpdated };
     },
   );
 
@@ -832,22 +866,34 @@ export async function registerPanelApiRoutes(
   app.post<{ Params: { id: string } }>(
     '/api/inbounds/:id/clients',
     { preHandler: requireAdmin },
-    async (req) => {
+    async (req, reply) => {
       const body = z
         .object({
           id: z.string().min(1).optional(),
-          email: z.string().min(1),
+          email: z.string().min(1).max(320),
           secret: z.string().optional(),
-          flow: z.string().optional(),
-          subId: z.string().optional(),
+          flow: z.string().max(64).optional(),
+          subId: z.string().max(64).optional(),
           totalBytes: z.number().int().nonnegative().optional(),
           expiryTime: z.number().int().nonnegative().optional(),
         })
         .parse(req.body);
 
-      const client = await threeXUiBridge.addClient(Number(req.params.id), body);
-      await syncXrayRoutingNow();
-      return { ok: true, client };
+      try {
+        const client = await threeXUiBridge.addClient(Number(req.params.id), body);
+        await syncXrayRoutingNow();
+        return { ok: true, client };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const clientStatus = clientInputErrorStatus(message);
+        if (clientStatus !== null) {
+          return reply.code(clientStatus).send({ error: message });
+        }
+        if (/not found/i.test(message)) {
+          return reply.code(404).send({ error: 'Inbound not found' });
+        }
+        throw error;
+      }
     },
   );
 

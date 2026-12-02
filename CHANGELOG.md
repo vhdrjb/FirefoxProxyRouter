@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **3x-ui-compatible inbound & client creation (1:1 port of MHSanaei/3x-ui creation semantics)**:
+  - Server-side REALITY keypair generation on inbound creation (node:crypto X25519, byte-identical to `xray x25519` wire format); full 3x-ui REALITY `streamSettings` payload (`target`+`dest`, `serverNames`, `shortIds`, `settings{publicKey,fingerprint,spiderX}`).
+  - `GET /api/server/getNewX25519Cert` (runs `xray x25519`, 3x-ui's colon-split output parser, node:crypto fallback) and `GET /api/server/getNewUUID`.
+  - 3x-ui client creation semantics everywhere: server-minted UUID, 16-char lowercase-alphanumeric `subId`, global email uniqueness (`Duplicate email` → HTTP 409), `subId` uniqueness, `client_crud.go` character validation.
+  - 3x-ui tag composition (`in-<port>-<tcp|udp|tcpudp>`, `-2…-99` dedupe, port-conflict-aware transport bits), `fillStreamDefaults` sub-settings shells, and `method`→`network` streamSettings canonicalization.
+  - `x-ui.db` migration now routes imported inbounds through the same canonicalization, and imported + newly added clients share the 3x-ui creation semantics; migration e2e test (preview → execute → compile → share link) added.
+  - **Enable REALITY** no longer fails on Xray-core ≥ 26 keygen output (`Password (PublicKey):`); conversion falls back to node:crypto if the xray binary is unavailable.
+- `POST /api/inbounds` / `PUT /api/inbounds/:id` responses no longer leak `raw*Json` (REALITY private key stays server-side).
+- Share links emit the configured uTLS fingerprint (`realitySettings.settings.fingerprint` / `tlsSettings.settings.fingerprint`) instead of a hardcoded value; default REALITY fingerprint is `chrome` (3x-ui default).
+- New Native-Inbound dialog: REALITY keypair is auto-generated on the server at creation time; optional fingerprint picker and Short ID override.
+
 ### Changed
 - Removed Cloudflare Tunnel services, ingress provisioning, and Tunnel-specific client link rewriting.
 - Domain configuration now creates DNS-only A records pointing to the VPS public IPv4; direct V2Ray inbounds use their actual VPS port.

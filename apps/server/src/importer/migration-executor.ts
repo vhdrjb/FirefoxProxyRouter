@@ -11,6 +11,12 @@ import type { InboundEngineBridge } from '../bridges/threexui.bridge.js';
 import type { DatabaseContext, SettingsRepository } from '../db/index.js';
 import { migrationRuns, proxyPools, systemSettings } from '../db/schema.js';
 import { compileXrayRoutingTemplate } from '../engine/xray-routing-compiler.js';
+import {
+  fillStreamDefaults,
+  generateUniqueInboundTag,
+  inboundTransportBits,
+  normalizeStreamNetworkKey,
+} from '../engine/xui-create.js';
 import { decryptSecret } from '../security/vault.js';
 import { buildMigrationReadinessPreview } from './readiness-analyzer.js';
 import { ParsedXuiDatabase, parseXuiSqliteBuffer } from './xui-sqlite-parser.js';
@@ -156,6 +162,8 @@ export class XuiMigrationExecutor {
       input.mode === 'merge' && existingInbounds.length > 0
         ? Math.max(...existingInbounds.map((i) => i.id)) + 1
         : 1;
+    // 3x-ui resolveInboundTag semantics: `in-<port>-<bits>`, deduped with -2…-99.
+    const takenTags = new Set(existingInbounds.map((inbound) => inbound.tag));
 
     const importedInbounds: V2RayInbound[] = [];
     let clientsImported = 0;
@@ -167,9 +175,32 @@ export class XuiMigrationExecutor {
 
       const overridePort = input.portOverrides[String(srcInbound.id)];
       const finalPort = overridePort ?? srcInbound.port;
-      const finalTag = `inbound-${finalPort}`;
+      const bits = inboundTransportBits(
+        srcInbound.protocol,
+        srcInbound.rawStreamSettingsJson,
+        srcInbound.rawSettingsJson,
+      );
+      const finalTag = generateUniqueInboundTag(
+        finalPort,
+        bits,
+        (candidate) => takenTags.has(candidate),
+      );
+      takenTags.add(finalTag);
 
-      let rawStreamSettingsJson = srcInbound.rawStreamSettingsJson;
+      let rawStreamSettingsJson = normalizeStreamNetworkKey(srcInbound.rawStreamSettingsJson);
+      try {
+        // 3x-ui normalizeStreamSettings: keep the imported payload, add any
+        // missing sub-settings shells so the compiled config matches a
+        // natively created inbound.
+        const parsed: unknown = JSON.parse(rawStreamSettingsJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          rawStreamSettingsJson = JSON.stringify(
+            fillStreamDefaults(parsed as Record<string, unknown>),
+          );
+        }
+      } catch {
+        // Keep original rawStreamSettingsJson if malformed
+      }
       const mappedCert = certMap.get(srcInbound.id);
       if (mappedCert) {
         try {

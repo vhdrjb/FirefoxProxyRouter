@@ -107,7 +107,14 @@ function buildSingleLink(
         if (ep.effectiveSni) {
           params.set('sni', ep.effectiveSni);
         }
-        params.set('fp', 'firefox');
+        const tlsRaw = (rawStream.tlsSettings ?? {}) as Record<string, unknown>;
+        const tlsInner = (tlsRaw.settings ?? {}) as Record<string, unknown>;
+        params.set(
+          'fp',
+          typeof tlsInner.fingerprint === 'string' && tlsInner.fingerprint !== ''
+            ? tlsInner.fingerprint
+            : 'firefox',
+        );
         params.set(
           'alpn',
           inbound.transport === 'ws' || inbound.transport === 'httpupgrade'
@@ -117,15 +124,25 @@ function buildSingleLink(
               : 'h2,http/1.1',
         );
       } else if (ep.effectiveSecurity === 'reality') {
+        const realityRaw = (rawStream.realitySettings ?? {}) as Record<string, unknown>;
+        const realityInner = (realityRaw.settings ?? {}) as Record<string, unknown>;
+        const fingerprint =
+          typeof realityInner.fingerprint === 'string' && realityInner.fingerprint !== ''
+            ? realityInner.fingerprint
+            : 'chrome';
+        const spiderX =
+          typeof realityInner.spiderX === 'string' && realityInner.spiderX !== ''
+            ? realityInner.spiderX
+            : '/';
         params.set('pbk', inbound.realityPublicKey);
         if (inbound.sni) {
           params.set('sni', inbound.sni);
         }
-        params.set('fp', 'firefox');
+        params.set('fp', fingerprint);
         if (inbound.realityShortId) {
           params.set('sid', inbound.realityShortId);
         }
-        params.set('spx', '/');
+        params.set('spx', spiderX);
         if (client.flow) {
           params.set('flow', client.flow);
         }
