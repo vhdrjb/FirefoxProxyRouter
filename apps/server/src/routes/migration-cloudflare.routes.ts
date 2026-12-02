@@ -137,7 +137,7 @@ export async function registerMigrationAndCloudflareRoutes(
 
   app.get('/api/cloudflare/domain-diagnostics', { preHandler: requireAdmin }, async () => {
     const status = await cloudflareDnsService.getStatus();
-    const panelPort = Number(process.env.FOXROUTER_PANEL_PORT ?? process.env.PORT ?? 3000);
+    const upstreamPort = Number(process.env.FOXROUTER_PANEL_PORT ?? process.env.PORT ?? 3000);
     const findings = status.mode === 'off'
       ? [{
           code: 'dns-disabled',
@@ -154,14 +154,15 @@ export async function registerMigrationAndCloudflareRoutes(
             ? `Create a DNS-only A record for ${status.panelHostname || '(panel hostname not set)'} pointing to ${status.publicIp}. Cloudflare proxy must remain disabled.`
             : 'The VPS public IPv4 could not be detected automatically.',
           fix: status.publicIp
-            ? `Open http://${status.panelHostname || 'your-hostname'}:${panelPort}. For automatic DNS updates, save a Cloudflare token with Zone:Read and DNS:Edit.`
+            ? `Open http://${status.panelHostname || 'your-hostname'}/. Nginx on port 80 forwards to the private panel upstream on port ${upstreamPort}. For automatic DNS updates, save a Cloudflare token with Zone:Read and DNS:Edit.`
             : 'Set FOXROUTER_PUBLIC_HOST to the VPS public IPv4, then refresh this page.',
         }];
     return {
       mode: status.mode,
       panelHostname: status.panelHostname,
       publicIp: status.publicIp,
-      panelPort,
+      publicPort: 80,
+      upstreamPort,
       dnsOnly: true as const,
       findings,
     };

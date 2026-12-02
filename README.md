@@ -101,7 +101,7 @@ sudo bash deploy/install.sh
 sudo bash deploy/install.sh --firewall-profile standard --panel-port 3000 --ssh-port 22
 ```
 
-The installer runs the panel and 3x-ui/Xray on the VPS host network so provisioned inbound ports can be reached directly, then configures UFW. It preserves SSH port 22 by default; pass your actual SSH port with `--ssh-port` if changed. Open `http://<VPS_PUBLIC_IP>:3000` after installation. Do not expose the panel port to Cloudflare proxying; this setup uses DNS-only records and direct browser access.
+The installer runs the panel and 3x-ui/Xray on the VPS host network so provisioned inbound ports can be reached directly. The panel itself binds only to loopback, and the bundled Nginx reverse proxy forwards HTTP on port 80 to the private panel port. It preserves SSH port 22 by default; pass your actual SSH port with `--ssh-port` if changed. Open `http://<VPS_PUBLIC_IP>/` or `http://panel.example.com/` after pointing DNS at the VPS. The panel upstream port (3000 by default) is not exposed by the firewall.
 
 ### Point a domain directly at the VPS
 
@@ -119,7 +119,7 @@ The CLI prompts for the token without echoing it. Direct-DNS mode exposes the VP
 ### What `install.sh` Configures Automatically
 1. **Kernel Network Tuning**: Enables TCP BBR and `fq` qdisc with expanded UDP socket buffers.
 2. **Cryptographic Vault Bootstrap**: Generates random keys for the AES-256-GCM vault, internal authentication, SOCKS password, and initial admin credentials.
-3. **Direct VPS firewall**: Opens the selected panel port, HTTP/HTTPS and UDP 443 by default; SSH is explicitly allowed before UFW is enabled. Open any additional custom inbound ports with UFW as needed; FoxRouter's firewall setup preserves existing custom allow rules and does not reset UFW. No Cloudflare CIDR allowlists or Tunnel services are installed.
+3. **Direct VPS firewall**: Opens HTTP port 80 for Nginx, HTTPS/UDP 443 for V2Ray, and the configured SSH port. The app upstream stays bound to loopback. Open any additional custom inbound ports with UFW as needed; FoxRouter's firewall setup preserves existing custom allow rules and does not reset UFW. No Cloudflare CIDR allowlists or Tunnel services are installed.
 4. **Restricted-Network Auto-Fallback**: Falls back to Ubuntu Docker packages and registry mirrors if upstream install endpoints are unavailable.
 
 ### `foxrouter` Server Management CLI
@@ -128,6 +128,7 @@ The CLI prompts for the token without echoing it. Direct-DNS mode exposes the VP
 sudo foxrouter                        # Interactive operator menu
 sudo foxrouter status                 # Container health and API status
 sudo foxrouter credentials            # Panel URL and admin credentials
+sudo foxrouter expose-public panel.example.com # Nginx URL without :3000
 sudo foxrouter cloudflare-dns         # Sync DNS-only A records to the VPS public IPv4
 sudo foxrouter firewall-mode standard # Direct VPS profile (SSH preserved)
 sudo foxrouter logs                   # Tail unified service logs
@@ -146,7 +147,7 @@ sudo bash deploy/delete.sh --dry-run            # preview every step without cha
 sudo foxrouter delete --yes                     # CLI (also `foxrouter uninstall --purge --yes`)
 ```
 
-It removes **containers** (`foxrouter-panel`, `foxrouter-firefox-core`, `foxrouter-xui`, legacy `foxrouter-cloudflared`), **named volumes** (`panel_data`, `firefox_core_data`, `xui_db`, `xui_certs`), **built images**, `/opt/foxrouter`, `/usr/local/bin/foxrouter`, `/etc/sysctl.d/99-foxrouter-bbr.conf`, and **FoxRouter UFW rules** — while re-asserting `ufw allow <SSH_PORT>/tcp` before and after cleanup so SSH is never lost.
+It removes **containers** (`foxrouter-panel`, `foxrouter-nginx`, `foxrouter-firefox-core`, `foxrouter-xui`, legacy `foxrouter-cloudflared`), **named volumes** (`panel_data`, `firefox_core_data`, `xui_db`, `xui_certs`), **built images**, `/opt/foxrouter`, `/usr/local/bin/foxrouter`, `/etc/sysctl.d/99-foxrouter-bbr.conf`, and **FoxRouter UFW rules** — while re-asserting `ufw allow <SSH_PORT>/tcp` before and after cleanup so SSH is never lost.
 
 | Flag | Effect |
 | :--- | :--- |
@@ -205,7 +206,7 @@ Moving from an existing `3x-ui` server? You **never** need to issue new links or
 
 FoxRouter no longer provides or runs Cloudflare Tunnel or Cloudflare proxying. For domain access, create DNS-only `A` records for your panel and subscription hostnames that point directly to the VPS public IPv4. Keep the Cloudflare proxy disabled (grey cloud). FoxRouter can sync these records using a Cloudflare API token with Zone:Read and DNS:Edit permissions.
 
-The **Cloudflare / DNS** panel displays the detected VPS IPv4, hostname configuration, API token status, and domain diagnostics. The direct-DNS setup intentionally exposes the VPS address. Configure firewall rules for the services you actually need, preserve SSH access, and use a separately managed TLS reverse proxy if encrypted browser access to the panel is required. Do not use port 3000 as a Cloudflare-proxied origin and do not configure a Tunnel target.
+The **Cloudflare / DNS** panel displays the detected VPS IPv4, hostname configuration, API token status, and domain diagnostics. The direct-DNS setup intentionally exposes the VPS address. The bundled Nginx reverse proxy serves the panel over HTTP on port 80 and forwards to the private `127.0.0.1:3000` upstream (or your configured panel port), so the URL needs no port suffix. HTTP is not encrypted; configure TLS in a separately managed reverse proxy before sending admin credentials over untrusted networks. Do not proxy the panel through Cloudflare or configure a Tunnel target.
 
 Client links are generated from the public host and each inbound's actual listening port. The production stack shares the host network namespace so direct inbound listeners can bind on the VPS; UFW blocks ports unless allowed. Allow each inbound's configured TCP/UDP port (for example, `sudo ufw allow 8443/tcp`) and preserve your SSH port (22 by default). REALITY, UDP-based protocols, and other transports connect directly to those VPS ports; DNS itself does not proxy or cloak connections.
 

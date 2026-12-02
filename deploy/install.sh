@@ -41,7 +41,7 @@ Usage: sudo bash install.sh [options]
 
 Options:
   --firewall-profile <standard>                         Direct VPS firewall profile (default: standard)
-  --panel-port <port>                                   Local/public panel port (default: 3000)
+  --panel-port <port>                                   Private Nginx upstream port (default: 3000)
   --ssh-port <port>                                     SSH port to preserve in UFW (default: 22)
   --public-host <ip-or-domain>                          Public IP or domain for direct access / client links
   --dry-run                                             Generate configs into --output-dir without root mutations
@@ -157,7 +157,7 @@ EOF
 }
 
 render_env_file() {
-  local bind_host="0.0.0.0"
+  local bind_host="127.0.0.1"
 
   local master_key
   local admin_pass
@@ -208,9 +208,8 @@ render_ufw_plan() {
     echo "Only the standard direct VPS firewall profile is supported." >&2
     exit 2
   fi
-  echo "# Profile: Direct VPS access (public IP / DNS-only domain)"
-  echo "ufw allow ${PANEL_PORT}/tcp comment 'FoxRouter Panel'"
-  echo "ufw allow 80/tcp comment 'HTTP / ACME'"
+  echo "# Profile: Nginx reverse proxy on standard HTTP port; app port remains loopback-only"
+  echo "ufw allow 80/tcp comment 'FoxRouter HTTP Proxy'"
   echo "ufw allow 443/tcp comment 'V2Ray TLS/REALITY'"
   echo "ufw allow 443/udp comment 'QUIC / Hysteria2 / TUIC'"
 
@@ -338,11 +337,11 @@ fi
 
 if [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
   echo "========================================================================"
-  echo "  ${APP_NAME} — Direct VPS Public-IP Installer"
+  echo "  ${APP_NAME} — Nginx Reverse-Proxy Installer"
   echo "========================================================================"
-  echo "The panel and configured V2Ray ports will be exposed on the VPS public IP."
+  echo "Nginx serves the panel on HTTP port 80 and proxies privately to the app port."
   echo "Point your domain's DNS-only A record to the VPS public IPv4."
-  read -r -p "Panel TCP port [default: ${PANEL_PORT}]: " input_port
+  read -r -p "Private panel upstream port [default: ${PANEL_PORT}]: " input_port
   PANEL_PORT="${input_port:-$PANEL_PORT}"
   read -r -p "Public Domain or IP (blank to auto-detect VPS public IPv4): " input_host
   [[ -n "${input_host:-}" ]] && PUBLIC_HOST_OVERRIDE="$input_host"
@@ -375,7 +374,7 @@ if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
   render_env_file > "${INSTALL_DIR}/.env"
   chmod 600 "${INSTALL_DIR}/.env"
 else
-    update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "0.0.0.0"
+    update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_BIND_HOST" "127.0.0.1"
   update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_PANEL_PORT" "$PANEL_PORT"
   update_env_var "${INSTALL_DIR}/.env" "FOXROUTER_SSH_PORT" "$SSH_PORT"
   if [[ -n "$PUBLIC_HOST_OVERRIDE" ]]; then
@@ -419,6 +418,16 @@ for _ in $(seq 1 45); do
   fi
   sleep 1
 done
+if ! curl -fsS "http://127.0.0.1:${PANEL_PORT}/api/health" >/dev/null 2>&1; then
+  echo "Error: FoxRouter panel did not become healthy on its loopback upstream port ${PANEL_PORT}." >&2
+  docker compose -f deploy/docker-compose.yml --env-file .env logs --tail=80 foxrouter-panel >&2 || true
+  exit 1
+fi
+if ! curl -fsS "http://127.0.0.1/api/health" >/dev/null 2>&1; then
+  echo "Error: Nginx could not proxy the panel on HTTP port 80. Ensure port 80 is free and check foxrouter-nginx logs." >&2
+  docker compose -f deploy/docker-compose.yml --env-file .env logs --tail=80 foxrouter-nginx >&2 || true
+  exit 1
+fi
 
 # shellcheck disable=SC1091
 source "${INSTALL_DIR}/.env"
@@ -427,12 +436,12 @@ DETECTED_IP="${FOXROUTER_PUBLIC_HOST:-$(detect_public_ip)}"
 
 echo ""
 echo "======================================================================"
-echo "  FirefoxProxyRouter Installed Successfully! (100% TUN-Free Loopback)"
+echo "  FirefoxProxyRouter Installed Successfully! (Nginx reverse proxy enabled)"
 echo "======================================================================"
 if [[ -n "$DETECTED_IP" ]]; then
-  echo "  Public Panel URL   : http://${DETECTED_IP}:${FOXROUTER_PANEL_PORT}"
+  echo "  Public Panel URL   : http://${DETECTED_IP}/"
 fi
-echo "  Local Bind Address : http://${FOXROUTER_BIND_HOST}:${FOXROUTER_PANEL_PORT}"
+echo "  Private App URL    : http://${FOXROUTER_BIND_HOST}:${FOXROUTER_PANEL_PORT} (Nginx upstream)"
 echo "  Admin Username     : ${FOXROUTER_ADMIN_USER}"
 echo "  Initial Password   : ${FOXROUTER_ADMIN_PASSWORD}"
 echo "  Firewall Profile   : ${FIREWALL_PROFILE}"

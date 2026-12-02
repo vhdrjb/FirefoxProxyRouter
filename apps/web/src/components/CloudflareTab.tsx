@@ -21,7 +21,8 @@ export function CloudflareTab({
     mode: string;
     panelHostname: string;
     publicIp: string;
-    panelPort: number;
+    publicPort: number;
+    upstreamPort: number;
     dnsOnly: true;
     findings: Array<{ code: string; severity: 'error' | 'warning' | 'info'; title: string; detail: string; fix: string }>;
   } | null>(null);
@@ -88,7 +89,7 @@ export function CloudflareTab({
               <StatusPill tone="amber">DNS-only · VPS IP visible</StatusPill>
             </div>
             <p className="mt-2 max-w-3xl text-xs leading-5 text-slate-300">
-              FoxRouter no longer uses Cloudflare Tunnel or Cloudflare proxying. Your hostname resolves directly to the VPS public IPv4. This exposes the VPS IP; the panel is currently served over HTTP on its configured port.
+              FoxRouter uses DNS-only records and exposes the VPS public IPv4. The bundled Nginx reverse proxy serves the panel over HTTP on port 80 and forwards to the private app port. TLS is not enabled by default.
             </p>
           </div>
         </div>
@@ -156,8 +157,8 @@ export function CloudflareTab({
         {panelHostname && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-slate-400">Panel URL</span>
-            <code className="rounded bg-black/40 px-2 py-1 font-mono text-emerald-200">http://{panelHostname}:{diagnostics?.panelPort ?? 3000}</code>
-            <button type="button" onClick={() => void copy(`http://${panelHostname}:${diagnostics?.panelPort ?? 3000}`)} aria-label="Copy panel URL"><Copy className="h-3.5 w-3.5 text-slate-300" /></button>
+            <code className="rounded bg-black/40 px-2 py-1 font-mono text-emerald-200">http://{panelHostname}/</code>
+            <button type="button" onClick={() => void copy(`http://${panelHostname}/`)} aria-label="Copy panel URL"><Copy className="h-3.5 w-3.5 text-slate-300" /></button>
           </div>
         )}
         {records.length > 0 && (

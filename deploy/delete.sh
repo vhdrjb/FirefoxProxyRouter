@@ -37,6 +37,7 @@ KEEP_UFW="${FOXROUTER_KEEP_UFW:-0}"
 
 CONTAINER_NAMES=(
   "foxrouter-cloudflared"
+  "foxrouter-nginx"
   "foxrouter-panel"
   "foxrouter-firefox-core"
   "foxrouter-xui"

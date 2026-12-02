@@ -122,9 +122,11 @@ type managedPool struct {
 	conns      *proxy.Connections
 	supervisor *Supervisor
 
-	wakeMu     sync.Mutex
-	controller UpstreamDialer
-	lastErr    string
+	wakeMu              sync.Mutex
+	controller          UpstreamDialer
+	lastErr             string
+	activeAccountID     string
+	activeAccountLoaded bool
 
 	upBytes          atomic.Uint64
 	downBytes        atomic.Uint64
@@ -398,17 +400,59 @@ func (mp *managedPool) switchAccount(targetAccountID string) error {
 		}
 	}
 	if ctrl == nil {
-		// Pool is still sleeping; persist active choice for first wake.
-		if targetAccountID != "" {
-			mgr, err := mp.loadAccountManager()
-			if err != nil {
-				return err
-			}
-			return mgr.Activate(targetAccountID)
+		// Pool is still sleeping; persist and cache the selection so status
+		// snapshots do not report an empty active account on every poll.
+		if targetAccountID == "" {
+			return nil
 		}
+		mgr, err := mp.loadAccountManager()
+		if err != nil {
+			return err
+		}
+		if err := mgr.Activate(targetAccountID); err != nil {
+			return err
+		}
+		mp.cacheActiveAccount(targetAccountID)
 		return nil
 	}
-	return ctrl.SwitchAccountNow()
+	if err := ctrl.SwitchAccountNow(); err != nil {
+		return err
+	}
+	if targetAccountID != "" {
+		mp.cacheActiveAccount(targetAccountID)
+	}
+	return nil
+}
+
+func (mp *managedPool) cacheActiveAccount(accountID string) {
+	mp.wakeMu.Lock()
+	mp.activeAccountID = accountID
+	mp.activeAccountLoaded = true
+	mp.wakeMu.Unlock()
+}
+
+func (mp *managedPool) currentActiveAccountID(ctrl UpstreamDialer) string {
+	if ctrl != nil {
+		accountID := ctrl.ActiveAccountID()
+		mp.cacheActiveAccount(accountID)
+		return accountID
+	}
+
+	mp.wakeMu.Lock()
+	defer mp.wakeMu.Unlock()
+	if mp.activeAccountLoaded {
+		return mp.activeAccountID
+	}
+
+	mgr, err := mp.loadAccountManager()
+	if err != nil {
+		return ""
+	}
+	if active, ok := mgr.Active(); ok {
+		mp.activeAccountID = active.ID
+	}
+	mp.activeAccountLoaded = true
+	return mp.activeAccountID
 }
 
 func (mp *managedPool) loadAccountManager() (*accounts.Manager, error) {
@@ -545,7 +589,6 @@ func (mp *managedPool) snapshot() PoolSnapshot {
 	selCountry := mp.spec.CountryPin
 	if ctrl != nil {
 		status = "running"
-		activeAcct = ctrl.ActiveAccountID()
 		cand := ctrl.SelectedCandidate()
 		selServer = cand.Addr
 		if cand.CountryCode != "" {
@@ -554,6 +597,7 @@ func (mp *managedPool) snapshot() PoolSnapshot {
 	} else if lastErr != "" {
 		status = "degraded"
 	}
+	activeAcct = mp.currentActiveAccountID(ctrl)
 
 	var traffic proxy.Traffic
 	if mp.routed != nil {

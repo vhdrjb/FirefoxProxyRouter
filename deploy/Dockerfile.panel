@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 ENV NODE_ENV=production \
-    HOST=0.0.0.0 \
+    HOST=127.0.0.1 \
     PORT=3000 \
     FOXROUTER_DATA_DIR=/var/lib/foxrouter-panel \
     FOXROUTER_WEB_DIST=/app/apps/web/dist
@@ -45,9 +45,10 @@ RUN chown -R foxpanel:foxpanel /var/lib/foxrouter-panel /app
 USER 10002:10002
 VOLUME ["/var/lib/foxrouter-panel"]
 
+# Private app upstream only; the deployment does not publish this port publicly.
 EXPOSE 3000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD-SHELL curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health" || exit 1
+  CMD curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health" || exit 1
 
 CMD ["node", "apps/server/dist/index.js"]
